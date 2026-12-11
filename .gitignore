@@ -1,0 +1,10 @@
+# Local runtime state (backups, benchmark output, built trimmer binary)
+.xsoa-backup/
+benchmarks/
+bin/
+node_modules/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.log
