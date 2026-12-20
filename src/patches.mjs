@@ -1,0 +1,286 @@
+import { readFile, writeFile, mkdir, rm, readdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, dirname } from 'node:path';
+
+const BACKUP_DIR = join(process.cwd(), '.xsoa-backup');
+const STATE_FILE = join(BACKUP_DIR, 'state.json');
+
+const RUNTIME_SOURCE = readFileSync(new URL('./runtime/xsoa-runtime.js', import.meta.url), 'utf8');
+
+const START = '<!-- xsoa:start -->';
+const END = '<!-- xsoa:end -->';
+
+function withMarkers(code) {
+  return `${START}\n${code}\n${END}`;
+}
+
+export const PATCHES = [
+  {
+    id: 'runtime-shim',
+    description:
+      'Inject the xSOA runtime (global rAF pacing, console filter, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, live HUD) before Spotify boots',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'index.html',
+    transform(content) {
+      if (content.includes('xsoa-runtime.js')) return null;
+      if (!content.includes('<head>')) return null;
+      return {
+        content: content.replace('<head>', `<head><script src='xsoa-runtime.js'></script>`),
+        extraFiles: { 'xsoa-runtime.js': RUNTIME_SOURCE },
+      };
+    },
+  },
+  {
+    id: 'lazy-marketplace-extension',
+    description: 'Defer Marketplace extension script until the page is idle (keeps the mod, loads it later)',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'index.html',
+    transform(content) {
+      const tag = `<script defer src='extensions/marketplace/extension.js'></script>`;
+      if (!content.includes(tag)) return null;
+      const loader = withMarkers(`<script>
+window.addEventListener('load', function () {
+  function inject() {
+    if (document.querySelector('script[data-xsoa-marketplace]')) return;
+    var s = document.createElement('script');
+    s.src = 'extensions/marketplace/extension.js';
+    s.dataset.xsoaMarketplace = '1';
+    document.body.appendChild(s);
+  }
+  if (window.requestIdleCallback) requestIdleCallback(inject, { timeout: 1200 });
+  else setTimeout(inject, 250);
+});
+</script>`);
+      return { content: content.replace(tag, loader) };
+    },
+  },
+  {
+    id: 'disable-ubi-observer',
+    description: 'Stop the UBI highlight MutationObserver from rescanning the React tree on every DOM change',
+    risk: 'medium',
+    enabledByDefault: false,
+    target: 'ubi-highlighting.js',
+    transform(content) {
+      const pattern = /startObserver\(\)\{this\.observer\|\|\(this\.observer=new MutationObserver[\s\S]*?\)\}/;
+      if (!pattern.test(content)) return null;
+      return { content: content.replace(pattern, 'startObserver(){}') };
+    },
+  },
+  {
+    id: 'popper-cache-scrollable',
+    description: 'Cache Popper/floating-ui isScrollable() per element instead of calling getComputedStyle on every ancestor',
+    risk: 'experimental',
+    enabledByDefault: false,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from = 'function I(e){var t=S(e),i=t.overflow,r=t.overflowX,n=t.overflowY;return/auto|scroll|overlay|hidden/.test(i+n+r)}';
+      const to = 'function I(e){if("__xsoaScrollable"in e)return e.__xsoaScrollable;var t=S(e),i=t.overflow,r=t.overflowX,n=t.overflowY;return e.__xsoaScrollable=/auto|scroll|overlay|hidden/.test(i+n+r)}';
+      if (!content.includes(from)) return null;
+      return { content: content.replace(from, to) };
+    },
+  },
+  {
+    id: 'popper-skip-scale',
+    description: 'Skip Popper scale detection (offsetWidth/offsetHeight + scrollWidth reads) for non-transformed elements',
+    risk: 'experimental',
+    enabledByDefault: false,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from = 't&&(0,l.sb)(e)&&(n=e.offsetWidth>0&&d(r.width)/e.offsetWidth||1,a=e.offsetHeight>0&&d(r.height)/e.offsetHeight||1);';
+      if (!content.includes(from)) return null;
+      return { content: content.replace(from, '') };
+    },
+  },
+  {
+    id: 'no-animations',
+    description: 'Suppress UI transitions/animations for a snappier feel (cosmetic)',
+    risk: 'experimental',
+    enabledByDefault: false,
+    target: 'index.html',
+    transform(content) {
+      const css = `*,*::before,*::after{animation-duration:0.01ms!important;animation-delay:0ms!important;transition-duration:0.01ms!important;transition-delay:0ms!important;scroll-behavior:auto!important}`;
+      if (content.includes('xsoa.css')) return null;
+      return {
+        content: content.replace('</body>', `<link rel='stylesheet' href='xsoa.css'></body>`),
+        extraFiles: { 'xsoa.css': css },
+      };
+    },
+  },
+];
+
+async function readState() {
+  try {
+    return JSON.parse(await readFile(STATE_FILE, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function backupPath(rel) {
+  return join(BACKUP_DIR, rel.replace(/[\\/]/g, '__'));
+}
+
+function hash(content) {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+export async function optimize(info, requestedIds) {
+  const ids = requestedIds?.length
+    ? requestedIds
+    : PATCHES.filter((p) => p.enabledByDefault).map((p) => p.id);
+  const unknown = ids.filter((id) => !PATCHES.some((p) => p.id === id));
+  if (unknown.length) throw new Error(`Unknown patch(es): ${unknown.join(', ')}`);
+
+  await mkdir(BACKUP_DIR, { recursive: true });
+  const oldState = await readState();
+  const oldBackups = new Set(oldState?.backedUp ?? []);
+  const oldCreated = new Set(oldState?.created ?? []);
+  const oldPatched = oldState?.patched ?? {};
+  // State written before content hashes existed: backups are trusted once.
+  const legacyState = Boolean(oldState) && !oldState.patched;
+  const xpuiPath = info.spotify.xpuiPath;
+
+  const working = new Map();
+  const originals = new Map();
+  const backedUp = new Set();
+  const extraFiles = {};
+  const applied = [];
+  const failed = [];
+
+  const targetRels = new Set(ids.map((id) => PATCHES.find((p) => p.id === id).target));
+
+  // Restore any previously patched target that is not part of this run.
+  for (const rel of oldBackups) {
+    if (targetRels.has(rel)) continue;
+    const original = await readFile(backupPath(rel), 'utf8').catch(() => null);
+    if (original === null) continue;
+    const current = await readFile(join(xpuiPath, rel), 'utf8').catch(() => null);
+    if (current === null) continue;
+    // Only undo our own edit; if something else (Spicetify, Spotify update)
+    // already replaced the file, leave the newer content alone.
+    if (legacyState || !oldPatched[rel] || hash(current) === oldPatched[rel]) {
+      await writeFile(join(xpuiPath, rel), original);
+    }
+  }
+
+  async function loadBase(rel) {
+    if (working.has(rel)) return;
+    const current = await readFile(join(xpuiPath, rel), 'utf8');
+    const backup = oldBackups.has(rel) ? await readFile(backupPath(rel), 'utf8').catch(() => null) : null;
+    const stillOurs =
+      (legacyState && oldBackups.has(rel)) || (Boolean(oldPatched[rel]) && hash(current) === oldPatched[rel]);
+    if (backup !== null && stillOurs) {
+      // Already patched by us: transform the saved original again so repeated
+      // `xsoa apply` runs are idempotent.
+      working.set(rel, backup);
+      originals.set(rel, backup);
+    } else {
+      // Fresh/unpatched file (first run, or Spicetify/Spotify replaced it):
+      // back up the current content as the new original.
+      working.set(rel, current);
+      originals.set(rel, current);
+    }
+    backedUp.add(rel);
+  }
+
+  for (const id of ids) {
+    const patch = PATCHES.find((p) => p.id === id);
+    const rel = patch.target;
+    await loadBase(rel);
+    const result = patch.transform(working.get(rel));
+    if (!result) {
+      failed.push(`${id}: pattern not found (Spotify version may have changed)`);
+      continue;
+    }
+    working.set(rel, result.content);
+    Object.assign(extraFiles, result.extraFiles ?? {});
+    applied.push({ id, risk: patch.risk });
+  }
+
+  for (const [rel, content] of working) {
+    await writeFile(backupPath(rel), originals.get(rel));
+    await writeFile(join(xpuiPath, rel), content);
+  }
+
+  // Drop helper files created by patches that are no longer active.
+  for (const name of oldCreated) {
+    if (!(name in extraFiles)) await rm(join(xpuiPath, name), { force: true });
+  }
+
+  const created = [];
+  for (const [name, content] of Object.entries(extraFiles)) {
+    const dest = join(xpuiPath, name);
+    const existing = await readFile(dest, 'utf8').catch(() => null);
+    // Files we ship (the runtime bundle) are always ours, even if an older
+    // xSOA build mistakenly saved one as a "backup" on re-apply.
+    const existingIsOurs = existing !== null && existing.startsWith('/*\n * xSOA runtime');
+    if (existing === null || oldCreated.has(name) || existingIsOurs) {
+      created.push(name);
+      if (backedUp.has(name) || oldBackups.has(name)) {
+        backedUp.delete(name);
+        await rm(backupPath(name), { force: true });
+      }
+    } else if (!backedUp.has(name)) {
+      // A pre-existing file we are about to overwrite: remember it.
+      await writeFile(backupPath(name), existing);
+      backedUp.add(name);
+    }
+    await writeFile(dest, content);
+  }
+
+  const patched = {};
+  for (const rel of targetRels) {
+    if (working.has(rel)) patched[rel] = hash(working.get(rel));
+  }
+
+  const state = {
+    spotifyVersion: info.spotify.version,
+    appliedAt: new Date().toISOString(),
+    patches: applied,
+    backedUp: [...backedUp],
+    created,
+    patched,
+  };
+  await writeFile(STATE_FILE, JSON.stringify(state, null, 2));
+  return { applied, failed, state };
+}
+
+export async function restoreTo(xpuiPath) {
+  const state = await readState();
+  if (!state) return { restored: false, reason: 'no xSOA state found' };
+  for (const name of state.created ?? []) {
+    await rm(join(xpuiPath, name), { force: true });
+  }
+  for (const rel of state.backedUp ?? []) {
+    const original = await readFile(backupPath(rel), 'utf8').catch(() => null);
+    if (original === null) continue;
+    const dest = join(xpuiPath, rel);
+    await mkdir(dirname(dest), { recursive: true });
+    await writeFile(dest, original);
+    await rm(backupPath(rel), { force: true });
+  }
+  for (const name of state.created ?? []) {
+    await rm(backupPath(name), { force: true });
+  }
+  await rm(STATE_FILE, { force: true });
+  // Only remove the backup directory when nothing else (prefs, flags, GPU,
+  // shortcuts) is still waiting to be restored.
+  const remaining = await readdir(BACKUP_DIR).catch(() => []);
+  if (!remaining.length) await rm(BACKUP_DIR, { recursive: true, force: true });
+  return { restored: true, files: state.backedUp.length, keptBackups: remaining };
+}
+
+export async function patchState() {
+  return await readState();
+}
+
+export function formatOptimize(result) {
+  const lines = [];
+  for (const p of result.applied) lines.push(`  applied  ${p.id} (${p.risk} risk)`);
+  for (const f of result.failed) lines.push(`  skipped  ${f}`);
+  if (!result.applied.length && !result.failed.length) lines.push('  nothing to do');
+  return lines.join('\n');
+}
