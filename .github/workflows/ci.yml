@@ -12,7 +12,7 @@ permissions:
 jobs:
   node:
     name: Node checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,12 +26,10 @@ jobs:
 
   swift-linux:
     name: Swift (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: '6.4'
+      - uses: ./.github/actions/setup-swift
       - name: Build and test
         working-directory: swift
         run: |
@@ -43,15 +41,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ilammy/msvc-dev-cmd@v1
-      - name: Install Swift
-        shell: pwsh
-        run: winget install --id Swift.Toolchain -e --accept-package-agreements --accept-source-agreements --disable-interactivity
-      - name: Add Swift to PATH
-        shell: pwsh
-        run: |
-          $toolchain = Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Toolchains" | Sort-Object Name -Descending | Select-Object -First 1
-          "$($toolchain.FullName)\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - uses: ./.github/actions/setup-swift
       - name: Build and test
         working-directory: swift
         shell: pwsh

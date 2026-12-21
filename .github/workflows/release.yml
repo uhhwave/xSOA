@@ -16,33 +16,12 @@ jobs:
       matrix:
         include:
           - key: linux-x86_64
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - key: windows-x86_64
             os: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Swift (Linux)
-        if: runner.os == 'Linux'
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: '6.4'
-
-      - name: Install Swift (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Install Swift toolchain (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: winget install --id Swift.Toolchain -e --accept-package-agreements --accept-source-agreements --disable-interactivity
-
-      - name: Add Swift to PATH (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $toolchain = Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Toolchains" | Sort-Object Name -Descending | Select-Object -First 1
-          "$($toolchain.FullName)\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - uses: ./.github/actions/setup-swift
 
       - name: Build release
         working-directory: swift
@@ -64,12 +43,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item swift\.build\release\xsoa.exe dist\
-          $toolchain = Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift\Toolchains" | Sort-Object Name -Descending | Select-Object -First 1
-          $bin = Join-Path $toolchain.FullName 'usr\bin'
-          @('swiftCore.dll','swiftDispatch.dll','Foundation.dll','FoundationEssentials.dll','FoundationInternationalization.dll','FoundationNetworking.dll','dispatch.dll','swiftCRT.dll') | ForEach-Object {
-            $src = Join-Path $bin $_
-            if (Test-Path $src) { Copy-Item $src dist\ }
-          }
+          $root = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          Get-ChildItem (Join-Path $root 'Runtimes') -Recurse -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
+          Get-ChildItem (Join-Path $root 'Toolchains') -Recurse -Filter 'swift*.dll' -ErrorAction SilentlyContinue | Select-Object -First 12 | Copy-Item -Destination dist\
           Compress-Archive -Path dist\* -DestinationPath "xsoa-${{ matrix.key }}.zip" -Force
           $hash = (Get-FileHash "xsoa-${{ matrix.key }}.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  xsoa-${{ matrix.key }}.zip" | Out-File -Encoding utf8 "xsoa-${{ matrix.key }}.sha256"
@@ -86,7 +62,7 @@ jobs:
   release:
     name: Create release
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -110,9 +86,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
           gh release create "$GITHUB_REF_NAME" \
-            --title "xSOA $VERSION" \
+            --title "xSOA ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             manifest.json SHA256SUMS \
             $(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \))

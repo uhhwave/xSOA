@@ -1,0 +1,34 @@
+name: Setup Swift
+description: Install a working Swift 6.4 toolchain on Linux or Windows runners
+
+runs:
+  using: composite
+  steps:
+    - name: Linux toolchain
+      if: runner.os == 'Linux'
+      uses: swift-actions/setup-swift@v2
+      with:
+        swift-version: '6.4'
+
+    - name: Windows C++ environment
+      if: runner.os == 'Windows'
+      uses: ilammy/msvc-dev-cmd@v1
+
+    - name: Windows toolchain
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $url = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+        $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+        Invoke-WebRequest -Uri $url -OutFile $installer
+        Start-Process -FilePath $installer -ArgumentList '/install','/quiet','/norestart' -Wait -PassThru | Out-Null
+
+        $root = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+        $swiftExe = Get-ChildItem (Join-Path $root 'Toolchains') -Recurse -Filter swift.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $swiftExe) { throw 'Swift toolchain not found after install' }
+        $swiftExe.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Append
+        Get-ChildItem (Join-Path $root 'Runtimes') -Recurse -Directory -Filter bin -ErrorAction SilentlyContinue |
+          ForEach-Object { $_.FullName | Out-File -FilePath $env:GITHUB_PATH -Append }
+        $sdk = Get-ChildItem (Join-Path $root 'Platforms') -Recurse -Directory -Filter 'Windows.sdk' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $sdk) { throw 'Swift Windows SDK not found after install' }
+        "SDKROOT=$($sdk.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
