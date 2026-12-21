@@ -43,6 +43,14 @@ struct XSOACommand {
 
     private static func dict(_ value: Any?) -> [String: Any] { value as? [String: Any] ?? [:] }
 
+    private static func number(_ value: Any?) -> Double {
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String { return Double(s) ?? 0 }
+        return 0
+    }
+
+    private static func delta(_ a: Any?, _ b: Any?) -> Double { number(b) - number(a) }
+
     private static func run(_ args: [String]) throws {
         let command = args.first ?? "status"
         switch command {
@@ -120,6 +128,60 @@ struct XSOACommand {
             print("  flags   : \(flags ? "restored" : "no flag backup")")
             print("  prefs   : \(prefs ? "restored" : "no prefs backup")")
             print("  gpu     : \(gpu ? "restored" : "no gpu backup")")
+
+        case "bench":
+            let rest = Array(args.dropFirst())
+            var seconds = 20
+            var asJSON = false
+            var i = 0
+            while i < rest.count {
+                if rest[i] == "--seconds", i + 1 < rest.count {
+                    seconds = Int(rest[i + 1]) ?? 20
+                    i += 2
+                } else if rest[i] == "--json" {
+                    asJSON = true
+                    i += 1
+                } else {
+                    i += 1
+                }
+            }
+            seconds = max(2, min(300, seconds))
+            let beforeExpr = "window.__xsoa ? ({report: window.__xsoa.report(), loafCount: window.__xsoa.loafCount()}) : null"
+            let before = dict(try CDP.evaluate(beforeExpr))
+            let loafStart = Int(number(before["loafCount"]))
+            Thread.sleep(forTimeInterval: TimeInterval(seconds))
+            let afterExpr = "window.__xsoa ? ({report: window.__xsoa.report(), loaf: window.__xsoa.loaf(\(loafStart))}) : null"
+            let after = dict(try CDP.evaluate(afterExpr))
+            let beforeStats = dict(dict(before["report"])["stats"])
+            let afterStats = dict(dict(after["report"])["stats"])
+            let afterLoaf = dict(after["loaf"])
+            let afterReport = dict(after["report"])
+            let result: [String: Any] = [
+                "seconds": seconds,
+                "version": afterReport["version"] ?? "not active",
+                "longTasks": delta(beforeStats["longTasks"], afterStats["longTasks"]),
+                "longTaskTotalMs": delta(beforeStats["longTaskTotalMs"], afterStats["longTaskTotalMs"]),
+                "loafFrames": number(afterLoaf["frames"]),
+                "styleLayoutMs": number(afterLoaf["styleLayoutMs"]),
+                "blockingMs": number(afterLoaf["blockingMs"]),
+                "heapMB": number(afterReport["heapMB"]),
+                "nodes": number(afterReport["nodes"]),
+                "p95Ms": number(dict(afterReport["raf"])["p95Ms"]),
+                "topScripts": afterLoaf["topScripts"] ?? [],
+            ]
+            if asJSON {
+                print(pretty(result))
+            } else {
+                print("xSOA bench: \(seconds)s")
+                print("  version       : \(result["version"] ?? "?")")
+                print("  long tasks    : \(Int(number(result["longTasks"])))  (\(Int(number(result["longTaskTotalMs"]))) ms total)")
+                print("  LoAF frames   : \(Int(number(result["loafFrames"])))")
+                print("  style/layout  : \(Int(number(result["styleLayoutMs"]))) ms")
+                print("  blocking      : \(Int(number(result["blockingMs"]))) ms")
+                print("  heap / nodes  : \(Int(number(result["heapMB"]))) MB / \(Int(number(result["nodes"])))")
+                print("  rAF p95       : \(number(result["p95Ms"])) ms")
+                print("  top scripts   : \(pretty(result["topScripts"]))")
+            }
 
         case "runtime":
             let sub = args.dropFirst().first ?? "status"
@@ -245,7 +307,8 @@ struct XSOACommand {
         case "help", "-h", "--help":
             print("xSOA \(XSOA.version) (Swift)")
             print("Commands: version, detect, status, doctor, apply, optimize <ids>, restore,")
-            print("          runtime [set|raf], hud, mods, spicy, prefs, gpu, trimmer, update")
+            print("          bench [--seconds N] [--json], runtime [set|raf], hud, mods,")
+            print("          spicy, prefs, gpu, trimmer, update")
 
         default:
             throw NSError(

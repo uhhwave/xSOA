@@ -4,6 +4,26 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - 0.3.4 performance pass 2 (framework level)
+
+- Added `xsoa bench [--seconds N] [--json]`: a passive LoAF/long-task benchmark
+  that uses the runtime's bounded ring so performance changes can be gated on
+  measured work instead of vibes.
+- Removed the global `Element.prototype.setAttribute` / `HTMLImageElement.src`
+  wrappers from the image pipeline. A filtered native `MutationObserver`
+  (`attributeFilter: ['src']`) now queues only actual image src changes, so
+  React, Spicetify and mods no longer pay for our wrapper on every attribute
+  write. Runtime is now 1.7.1.
+- Added `react-scheduler-away-gate`: React's MessagePort work is coalesced to
+  10 Hz while Spotify is hidden/unfocused and flushed immediately on focus.
+  Foreground behavior is untouched.
+- Rust trimmer now lowers each Spotify process one priority class while away
+  (after the existing delay) and restores the exact original class on focus.
+  No affinity changes, idle priority, or audio-thread meddling. State file
+  reports `priorityLowered`.
+- Fixed release packaging to include the Swift resource bundle (without it the
+  released CLI could not load the embedded runtime) on Windows and Linux.
+
 ## 2026-12-21 - 0.3.3 release fix
 
 The v0.3.2 release workflow built the Linux packages correctly but uploaded the

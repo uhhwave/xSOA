@@ -11,6 +11,19 @@ import FoundationNetworking
 /// library Python script on Linux/macOS). The CLI itself remains Swift.
 public enum CDP {
     public static func evaluate(_ expression: String, port: Int = 8088, timeout: TimeInterval = 8) throws -> Any? {
+        var lastError: Error?
+        for attempt in 0..<5 {
+            do {
+                return try evaluateOnce(expression, port: port, timeout: timeout)
+            } catch {
+                lastError = error
+                if attempt < 4 { Thread.sleep(forTimeInterval: 1.0) }
+            }
+        }
+        throw lastError ?? NSError(domain: "xsoa", code: 15, userInfo: nil)
+    }
+
+    private static func evaluateOnce(_ expression: String, port: Int, timeout: TimeInterval) throws -> Any? {
         let payload: [String: Any] = [
             "id": 1,
             "method": "Runtime.evaluate",
@@ -69,21 +82,26 @@ $target = $targets | Where-Object { $_.type -eq 'page' -and ($_.url -match 'spot
 if (-not $target) { throw 'no spotify page target' }
 $ws = [Net.WebSockets.ClientWebSocket]::new()
 $cts = [Threading.CancellationTokenSource]::new(8000)
-$null = $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, $cts.Token).GetAwaiter().GetResult()
-$bytes = [Text.Encoding]::UTF8.GetBytes($payload)
-$null = $ws.SendAsync([ArraySegment[byte]]::new($bytes), [Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
-$buffer = New-Object byte[] 1048576
-for ($i = 0; $i -lt 20; $i++) {
-  $sb = [Text.StringBuilder]::new()
-  do {
-    $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buffer), $cts.Token).GetAwaiter().GetResult()
-    [void]$sb.Append([Text.Encoding]::UTF8.GetString($buffer, 0, $r.Count))
-  } while (-not $r.EndOfMessage)
-  $text = $sb.ToString()
-  try { $obj = $text | ConvertFrom-Json } catch { continue }
-  if ($obj.id -eq 1) { [Console]::Out.Write($text); break }
+try {
+  $null = $ws.ConnectAsync([Uri]$target.webSocketDebuggerUrl, $cts.Token).GetAwaiter().GetResult()
+  $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
+  $null = $ws.SendAsync([ArraySegment[byte]]::new($bytes), [Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
+  $buffer = New-Object byte[] 1048576
+  for ($i = 0; $i -lt 20; $i++) {
+    $sb = [Text.StringBuilder]::new()
+    do {
+      $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buffer), $cts.Token).GetAwaiter().GetResult()
+      [void]$sb.Append([Text.Encoding]::UTF8.GetString($buffer, 0, $r.Count))
+    } while (-not $r.EndOfMessage)
+    $text = $sb.ToString()
+    try { $obj = $text | ConvertFrom-Json } catch { continue }
+    if ($obj.id -eq 1) { [Console]::Out.Write($text); break }
+  }
 }
-$ws.Dispose()
+finally {
+  $ws.Dispose()
+  $cts.Dispose()
+}
 """
 
     private static let pythonScript = """

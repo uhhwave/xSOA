@@ -44,6 +44,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item swift\.build\release\xsoa.exe dist\
+          if (Test-Path swift\.build\release\xsoa_XSOACore.bundle) {
+            Copy-Item swift\.build\release\xsoa_XSOACore.bundle dist\ -Recurse -Force
+          }
           $root = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
           Get-ChildItem (Join-Path $root 'Runtimes') -Recurse -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
           Get-ChildItem (Join-Path $root 'Toolchains') -Recurse -Filter 'swift*.dll' -ErrorAction SilentlyContinue | Select-Object -First 12 | Copy-Item -Destination dist\

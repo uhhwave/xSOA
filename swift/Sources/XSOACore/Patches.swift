@@ -253,6 +253,18 @@ window.addEventListener('load', function () {
             return PatchResult(content: next)
         },
         Patch(
+            id: "react-scheduler-away-gate",
+            description: "Coalesce React scheduler MessagePort work into 10 Hz while away; flush immediately on focus",
+            risk: .medium,
+            enabledByDefault: true,
+            target: "xpui-modules.js"
+        ) { content in
+            let from = #"var L=new MessageChannel,k=L.port2;L.port1.onmessage=P,o=function(){k.postMessage(null)}"#
+            let to = #"var L=new MessageChannel,k=L.port2,awayTick=null;L.port1.onmessage=function(){if(document.hidden||!document.hasFocus()){awayTick||(awayTick=setTimeout(function(){awayTick=null;P()},100));return}P()},o=function(){k.postMessage(null)}"#
+            guard content.contains(from) else { return nil }
+            return PatchResult(content: content.replacingOccurrences(of: from, with: to))
+        },
+        Patch(
             id: "popper-skip-scale",
             description: "Skip Popper scale reads (experimental)",
             risk: .experimental,

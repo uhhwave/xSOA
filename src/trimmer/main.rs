@@ -38,6 +38,9 @@ const PROCESS_SET_QUOTA: u32 = 0x0100;
 const PROCESS_VM_READ: u32 = 0x0010;
 const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+const REALTIME_PRIORITY_CLASS: u32 = 0x0000_0100;
 const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
 const INVALID_HANDLE_VALUE: HANDLE = -1;
 
@@ -97,6 +100,8 @@ extern "system" {
     fn Process32FirstW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     fn Process32NextW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     fn GetProcessMemoryInfo(process: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS, cb: u32) -> BOOL;
+    fn GetPriorityClass(process: HANDLE) -> u32;
+    fn SetPriorityClass(process: HANDLE, priority: u32) -> BOOL;
 }
 
 #[link(name = "psapi")]
@@ -411,6 +416,47 @@ fn proc_json(s: &ProcStat) -> String {
     )
 }
 
+/* Lower each Spotify process one priority class while the app is away, and
+   restore the exact original class on return. No affinity changes, no idle
+   priority, no audio-thread-specific meddling: only a gentle nudge so a
+   background music player stops stealing cycles from the foreground app. */
+fn set_priority(pid: u32, lower: bool, saved: &mut HashMap<u32, u32>) {
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle == 0 {
+        return;
+    }
+    unsafe {
+        if lower {
+            if !saved.contains_key(&pid) {
+                let original = GetPriorityClass(handle);
+                if original != 0
+                    && original != IDLE_PRIORITY_CLASS
+                    && original != REALTIME_PRIORITY_CLASS
+                {
+                    saved.insert(pid, original);
+                    SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS);
+                }
+            }
+        } else if let Some(original) = saved.remove(&pid) {
+            SetPriorityClass(handle, original);
+        }
+        CloseHandle(handle);
+    }
+}
+
+fn restore_all_priorities(saved: &mut HashMap<u32, u32>) {
+    let pids: Vec<u32> = saved.keys().copied().collect();
+    for pid in pids {
+        set_priority(pid, false, saved);
+    }
+}
+
 struct DaemonState<'a> {
     state_path: Option<PathBuf>,
     process_name: &'a str,
@@ -421,6 +467,7 @@ struct DaemonState<'a> {
     total_freed: f64,
     last_freed: f64,
     last_pass_at: u64,
+    priority_lowered: bool,
     last_stats: &'a [ProcStat],
 }
 
@@ -436,7 +483,7 @@ impl<'a> DaemonState<'a> {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{{\"updatedAtMs\":{},\"daemonPid\":{},\"processName\":\"{}\",\"background\":{},\"unfocused\":{},\"delaySec\":{},\"passes\":{},\"trims\":{},\"freedMB\":{},\"lastFreedMB\":{},\"lastPassAtMs\":{},\"processes\":[",
+            "{{\"updatedAtMs\":{},\"daemonPid\":{},\"processName\":\"{}\",\"background\":{},\"unfocused\":{},\"delaySec\":{},\"passes\":{},\"trims\":{},\"freedMB\":{},\"lastFreedMB\":{},\"lastPassAtMs\":{},\"priorityLowered\":{},\"processes\":[",
             now_ms(),
             pid,
             json_escape(self.process_name),
@@ -448,6 +495,7 @@ impl<'a> DaemonState<'a> {
             round1(self.total_freed),
             round1(self.last_freed),
             self.last_pass_at,
+            self.priority_lowered,
         );
         for (i, s) in self.last_stats.iter().enumerate() {
             if i > 0 {
@@ -495,6 +543,7 @@ fn main() {
 
     let mut types: HashMap<u32, &'static str> = HashMap::new();
     let mut last_trim: HashMap<u32, u64> = HashMap::new();
+    let mut lowered: HashMap<u32, u32> = HashMap::new();
     let self_pid = std::process::id();
 
     if once {
@@ -560,6 +609,15 @@ fn main() {
                 .unwrap_or(false)
             && (last_pass == 0 || now.saturating_sub(last_pass) >= PASS_INTERVAL_MS);
 
+        if due_for_pass {
+            lowered.retain(|pid, _| pids.contains(pid));
+            for pid in &pids {
+                set_priority(*pid, true, &mut lowered);
+            }
+        } else if !background && !lowered.is_empty() {
+            restore_all_priorities(&mut lowered);
+        }
+
         let mut wrote = false;
         if due_for_pass {
             /* Reuse the pid list from the poll above instead of taking a
@@ -601,6 +659,7 @@ fn main() {
                 total_freed,
                 last_freed,
                 last_pass_at,
+                priority_lowered: !lowered.is_empty(),
                 last_stats: &last_stats,
             };
             daemon.write(background, self_pid);

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -x "$ROOT/bin/xsoa" ]]; then
+  export LD_LIBRARY_PATH="$ROOT/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  exec "$ROOT/bin/xsoa" "$@"
+fi
 exec swift run -c release --package-path "$ROOT/swift" xsoa -- "$@"

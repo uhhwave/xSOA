@@ -18,7 +18,7 @@
 
   if (window.__xsoaRuntime) return;
 
-  var VERSION = '1.7.0';
+  var VERSION = '1.7.1';
   var CFG_VERSION = 6;
   var STORAGE_KEY = 'xsoa:config';
   var BLOCKED_KEY = 'xsoa:blocked-ext';
@@ -1402,44 +1402,42 @@
       else nativeRaf(flushQueue);
     }
 
-    var srcDescriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
-    if (srcDescriptor && srcDescriptor.set) {
-      Object.defineProperty(HTMLImageElement.prototype, 'src', {
-        configurable: true,
-        enumerable: srcDescriptor.enumerable,
-        get: srcDescriptor.get,
-        set: function (value) {
-          /* Reused list rows already have a cached box: swap 640px cover art
-             for the right-sized variant before the browser requests it. */
-          var next =
-            !this.__xsoaSelfSrc && !this.__xsoaSkip
-              ? chooseVariant(String(value || ''), this.__xsoaBox || 0)
-              : null;
-          srcDescriptor.set.call(this, next || value);
-          if (!this.__xsoaSelfSrc && !this.__xsoaSkip) queueTrack(this);
+    /* A filtered native observer replaces the old global src/setAttribute
+       prototype wrappers. Those ran on every DOM attribute write in React,
+       Spicetify and every mod; this only wakes for actual IMG src changes. */
+    var srcObserver = null;
+
+    function ensureSrcObserver() {
+      if (srcObserver || typeof MutationObserver !== 'function') return;
+      srcObserver = new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var img = records[i].target;
+          if (img && img.tagName === 'IMG' && !img.__xsoaSelfSrc && !img.__xsoaSkip) {
+            queueTrack(img);
+          }
         }
+      });
+      srcObserver.observe(document.documentElement || document, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['src'],
       });
     }
 
-    var setAttribute = Element.prototype.setAttribute;
-    Element.prototype.setAttribute = function (name, value) {
-      if (name === 'src' && this.tagName === 'IMG' && !this.__xsoaSelfSrc && !this.__xsoaSkip) {
-        var next = chooseVariant(String(value || ''), this.__xsoaBox || 0);
-        setAttribute.call(this, name, next || value);
-        queueTrack(this);
-        return;
-      }
-      setAttribute.call(this, name, value);
-    };
+    function track(img) {
+      ensureSrcObserver();
+      queueTrack(img);
+    }
 
     /* Catch images inserted via innerHTML / parser paths that bypass the
        src setter. Only two one-off sweeps, so no persistent observer cost. */
     function sweep() {
       try {
         var imgs = document.images;
-        for (var i = 0; i < imgs.length; i++) queueTrack(imgs[i]);
+        for (var i = 0; i < imgs.length; i++) track(imgs[i]);
       } catch (e) {}
     }
+    ensureSrcObserver();
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sweep, { once: true });
     else sweep();
     window.addEventListener('load', sweep, { once: true });

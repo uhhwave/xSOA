@@ -45,6 +45,9 @@ make_payload() {
   printf '%s' "$WRAPPER" > "$root/usr/bin/xsoa"
   chmod +x "$root/usr/bin/xsoa"
   cp "$BIN" "$root/usr/lib/xsoa/xsoa-bin"
+  if [[ -d "$BUILD_DIR/xsoa_XSOACore.bundle" ]]; then
+    cp -R "$BUILD_DIR/xsoa_XSOACore.bundle" "$root/usr/lib/xsoa/"
+  fi
   cp "$SWIFT_LIB_DIR"/*.so "$root/usr/lib/xsoa/"
 }
 

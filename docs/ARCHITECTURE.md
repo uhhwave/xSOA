@@ -98,8 +98,9 @@ The runtime installs features in this order (each checks its config flag):
     subscribers for the HUD and diagnostics.
 15. **LoAF observer** (`loaf`) records long-animation-frame entries in a
     bounded ring for `xsoa loaf`, including script and style/layout time.
-16. **Image pipeline** hooks `HTMLImageElement.src` / `setAttribute('src')` and
-    observes images with `ResizeObserver` + `IntersectionObserver`: recognizes
+16. **Image pipeline** uses a filtered native `MutationObserver`
+    (`attributeFilter: ['src']`) plus `ResizeObserver` + `IntersectionObserver`
+    instead of wrapping global prototypes. It recognizes
     Spotify CDN hosts (including the newer `ab67616d0000aa54` 640 px variant),
     adds `decoding="async"`, `loading="lazy"` and low `fetchpriority`, and swaps
     small thumbnails to the right-sized CDN variant. The work is queued to one
@@ -188,7 +189,9 @@ route-chunk prefetch in `xpui-snapshot.js`, `disable-sentry` (early-returns from
 `popper-cache-scrollable` (1 s per-element cache of floating-ui `isScrollable()`),
 frame-coalesced OverlayScrollbars updates, away-time React Query notification
 batching (1 s, flushed on focus) and frame-coalesced React Aria top-layer
-MutationObserver callbacks. The three new scheduling patches are medium risk
+MutationObserver callbacks, and `react-scheduler-away-gate` (React MessagePort
+work at 10 Hz while away, flushed on focus). The scheduling patches are medium
+risk
 but preserve ordering/cleanup semantics and were verified live. The
 `experimental` Popper-scale/no-animation patches are opt-in. `xsoa apply`
 runs every non-experimental patch; `xsoa optimize` without `--all` runs the

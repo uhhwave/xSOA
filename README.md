@@ -90,8 +90,9 @@ The Linux packages bundle the Swift runtime libraries and install a wrapper at
   Autostart is managed by `xsoa apply` and reported by `xsoa trimmer`. It is
   compiled as a Windows GUI-subsystem binary, so the per-user HKCU Run entry
   launches it directly with no console window, VBS script, or `wscript.exe`.
-- **Diagnostics** - install detection, `doctor` status scan and live runtime
-  stats through CDP (`runtime`, `hud`, `mods`, `spicy`).
+- **Diagnostics** - install detection, `doctor` status scan, live runtime stats
+  through CDP (`runtime`, `hud`, `mods`, `spicy`) and a passive 20 s LoAF/long
+  task benchmark (`bench`) used to gate performance changes.
 
 ## Requirements
 
@@ -119,6 +120,7 @@ xsoa restore    # undo everything xSOA changed
 | `xsoa apply` | Apply runtime, patches, flags, prefs, GPU and autostart |
 | `xsoa optimize <ids>` | Apply only the listed bundle patches |
 | `xsoa restore` | Undo everything xSOA changed |
+| `xsoa bench [--seconds N] [--json]` | Passive LoAF/long-task benchmark for the running Spotify |
 | `xsoa runtime` | Live runtime stats from the running Spotify |
 | `xsoa runtime raf <0\|15-240>` | Cap page JS animation frames (default 60, `0` = off) |
 | `xsoa runtime set <key> <value>` | Toggle a runtime feature (e.g. `rafCapBattery 0`) |
