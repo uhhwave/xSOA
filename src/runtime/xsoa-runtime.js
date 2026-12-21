@@ -18,8 +18,8 @@
 
   if (window.__xsoaRuntime) return;
 
-  var VERSION = '1.6.0';
-  var CFG_VERSION = 5;
+  var VERSION = '1.7.0';
+  var CFG_VERSION = 6;
   var STORAGE_KEY = 'xsoa:config';
   var BLOCKED_KEY = 'xsoa:blocked-ext';
 
@@ -39,8 +39,9 @@
     consoleFilter: true,
     /* coalesce ResizeObserver delivery to one batch per frame */
     resizeObserver: true,
-    /* skip scrollLeft/scrollTop writes that would not change anything */
-    scrollNoop: true,
+    /* disabled in 1.7.0: reading scrollTop before a write forces layout, so the
+       old "skip no-op writes" hook cost more than the write it avoided */
+    scrollNoop: false,
     /* ask the GPU driver for the discrete adapter on WebGL contexts */
     gpuHint: true,
     /* small, safe stylesheet: no smooth scrolling, no backdrop blur */
@@ -66,6 +67,11 @@
     blockTelemetry: true,
     /* drop transient JS garbage after Spotify has been hidden for a while */
     gcHidden: true,
+    /* throttle sub-5s setInterval callbacks while Spotify is hidden/unfocused:
+       progress ticks, spinners and instrumentation loops keep running natively
+       but only fire once per window until the app is in the foreground again */
+    awayTimers: true,
+    awayIntervalMs: 5000,
     /* pause CSS keyframe animations while Spotify is hidden or unfocused */
     awayAnimations: true,
     /* swap 640px cover art for the right-sized CDN variant on thumbnails */
@@ -105,6 +111,13 @@
          Only migrate old configs so later keys never reset user choices. */
       if (!saved.v || saved.v < 2) {
         cfg.extensionFilter = false;
+        migratedCfg = true;
+      }
+      /* v1.6 saved scrollNoop=true for every existing profile. Idle profiles
+         showed its scrollTop getter forcing layout for ~400ms per 5s, so reset
+         it once for v5 configs; it stays available as an opt-in experiment. */
+      if ((!saved.v || saved.v < 6) && saved.scrollNoop === true) {
+        cfg.scrollNoop = false;
         migratedCfg = true;
       }
       if (saved.v !== CFG_VERSION) migratedCfg = true;
@@ -158,6 +171,7 @@
     imagesLazy: 0,
     telemetryBlocked: 0,
     gcRuns: 0,
+    intervalsThrottled: 0,
     extensionsBlocked: 0,
     blockedHits: {},
     spicySettingsMerged: 0,
@@ -185,6 +199,10 @@
 
   function install(name, fn) {
     try {
+      /* Only report features that are actually enabled. Previously every
+         installed hook was listed as active even when its config was off
+         (extensionFilter, scrollNoop), which made `xsoa runtime` misleading. */
+      if (name in cfg && !cfg[name]) return;
       fn();
       active.push(name);
     } catch (e) {
@@ -361,6 +379,60 @@
     window.addEventListener('focus', schedule);
     window.addEventListener('pageshow', schedule);
     schedule();
+  });
+
+  /* ------------------------------------------------------------------ *
+   * 1g2. Away-time interval throttle
+   *
+   * Chromium throttles timers in hidden/occluded renderers, but a visible yet
+   * unfocused window keeps every interval running at full speed. Spotify uses
+   * short intervals for progress ticks, spinner updates, cache sweeps and UBI
+   * bookkeeping. None of that is visible while the window is behind another
+   * app, so fire those callbacks at most once per `awayIntervalMs` until the
+   * window is foreground again. Long-lived timers (auth/refresh/cleanup) are
+   * left untouched: only intervals shorter than the window are throttled.
+   * ------------------------------------------------------------------ */
+
+  install('awayTimers', function () {
+    var nativeSetInterval = window.setInterval;
+    var nativeClearInterval = window.clearInterval;
+    if (typeof nativeSetInterval !== 'function' || nativeSetInterval.__xsoa) return;
+
+    function away() {
+      return !!document.hidden || !document.hasFocus();
+    }
+
+    var wrappedSetInterval = function (fn, delay) {
+      var interval = Number(delay);
+      if (!cfg.awayTimers || typeof fn !== 'function' || !isFinite(interval) || interval <= 0 || interval >= cfg.awayIntervalMs) {
+        return nativeSetInterval.apply(this, arguments);
+      }
+      var ctx = this;
+      var args = Array.prototype.slice.call(arguments, 2);
+      var lastRun = Date.now();
+      return nativeSetInterval.call(
+        ctx,
+        function () {
+          if (cfg.awayTimers && away() && Date.now() - lastRun < cfg.awayIntervalMs) {
+            stats.intervalsThrottled++;
+            return;
+          }
+          lastRun = Date.now();
+          return fn.apply(ctx, args);
+        },
+        delay
+      );
+    };
+    wrappedSetInterval.__xsoa = true;
+    window.setInterval = wrappedSetInterval;
+
+    if (typeof nativeClearInterval === 'function' && !nativeClearInterval.__xsoa) {
+      var wrappedClearInterval = function (id) {
+        return nativeClearInterval.call(this, id);
+      };
+      wrappedClearInterval.__xsoa = true;
+      window.clearInterval = wrappedClearInterval;
+    }
   });
 
   /* ------------------------------------------------------------------ *
@@ -1110,7 +1182,8 @@
     var SIZE_RANK = {
       ab67616d00004851: 1, // 64px
       ab67616d00001e02: 2, // 300px
-      ab67616d0000b273: 3 // 640px
+      ab67616d0000b273: 3, // 640px
+      ab67616d0000aa54: 3 // 640px, newer catalog variant
     };
     var IMAGE_RE = /^https?:\/\/([^/]+)\/image\/([0-9a-f]{16,})(.*)$/i;
     var URI_IMAGE_RE = /^spotify:image:([0-9a-f]{16,})/i;
@@ -1215,6 +1288,32 @@
       }
     }
 
+    /* Pure URL function: no layout reads. Called from the src setter before
+       the native write when a cached box is available, and from the deferred
+       image worker otherwise. */
+    function chooseVariant(src, box) {
+      if (!(box > 0) || !src || !srcsetFree(src)) return null;
+      var match = IMAGE_RE.exec(src);
+      if (!match) return null;
+      if (!SPOTIFY_HOST_RE.test(match[1]) || !REWRITE_HOST_RE.test(match[1])) return null;
+      var sizePrefix = match[2].slice(0, 16);
+      var currentRank = SIZE_RANK[sizePrefix];
+      if (!currentRank) return null;
+      var physical = box * (window.devicePixelRatio || 1);
+      var wanted =
+        physical <= 64 ? 'ab67616d00004851' : physical <= 320 ? 'ab67616d00001e02' : null;
+      if (!wanted) return null;
+      var wantedRank = SIZE_RANK[wanted];
+      if (!wantedRank || wantedRank >= currentRank) return null;
+      var idx = src.indexOf(match[2]);
+      if (idx < 0) return null;
+      return src.slice(0, idx) + wanted + src.slice(idx + sizePrefix.length);
+    }
+
+    function srcsetFree(src) {
+      return typeof src !== 'string' || src.indexOf('data:') !== 0;
+    }
+
     function processSized(img, box) {
       if (!img || !img.isConnected || !(box > 0)) return;
       ensureDecodeAsync(img);
@@ -1227,30 +1326,8 @@
       }
       if (box > 320) return;
       if (img.srcset || (img.getAttribute && img.getAttribute('srcset'))) return;
-      var src = img.src || img.currentSrc;
-      if (!src) return;
-      var match = IMAGE_RE.exec(src);
-      var fromUri = false;
-      if (!match) {
-        match = URI_IMAGE_RE.exec(src);
-        if (match) fromUri = true;
-      }
-      if (!match) return;
-      if (fromUri) return;
-      if (!SPOTIFY_HOST_RE.test(match[1])) return;
-      if (!REWRITE_HOST_RE.test(match[1])) return;
-      var sizePrefix = match[2].slice(0, 16);
-      var currentRank = SIZE_RANK[sizePrefix];
-      if (!currentRank) return;
-      var physical = box * (window.devicePixelRatio || 1);
-      var wanted =
-        physical <= 64 ? 'ab67616d00004851' : physical <= 320 ? 'ab67616d00001e02' : null;
-      if (!wanted) return;
-      var wantedRank = SIZE_RANK[wanted];
-      if (!wantedRank || wantedRank >= currentRank) return;
-      var idx = src.indexOf(match[2]);
-      if (idx < 0) return;
-      var next = src.slice(0, idx) + wanted + src.slice(idx + sizePrefix.length);
+      var next = chooseVariant(img.src || img.currentSrc, box);
+      if (!next) return;
       if (img.__xsoaPending === next || img.__xsoaDone === next) return;
       img.__xsoaPending = next;
       var preload = new Image();
@@ -1273,8 +1350,8 @@
       preload.src = next;
     }
 
-    function track(img) {
-      if (!img || img.tagName !== 'IMG') return;
+    function trackNow(img) {
+      if (!img || img.tagName !== 'IMG' || !img.isConnected) return;
       ensureDecodeAsync(img);
       ensureObservers();
       observedImgs.add(img);
@@ -1301,6 +1378,30 @@
       }
     }
 
+    /* The src setter and setAttribute run inside Spotify/React render work.
+       Doing observer setup and preload there showed up as forced style/layout
+       in idle profiles, so queue images and process them once per frame. */
+    var queuedImgs = new Set();
+    var queueScheduled = false;
+
+    function flushQueue() {
+      queueScheduled = false;
+      var batch = Array.from(queuedImgs);
+      queuedImgs.clear();
+      for (var i = 0; i < batch.length; i++) trackNow(batch[i]);
+    }
+
+    function queueTrack(img) {
+      if (!img || img.tagName !== 'IMG' || img.__xsoaSkip || img.__xsoaSelfSrc) return;
+      queuedImgs.add(img);
+      if (queueScheduled) return;
+      queueScheduled = true;
+      /* Native rAF keeps tuning aligned to the display even when the page's
+         rAF is capped; hidden pages fall back to a task because rAF is paused. */
+      if (document.hidden || !nativeRaf) setTimeout(flushQueue, 0);
+      else nativeRaf(flushQueue);
+    }
+
     var srcDescriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
     if (srcDescriptor && srcDescriptor.set) {
       Object.defineProperty(HTMLImageElement.prototype, 'src', {
@@ -1308,16 +1409,27 @@
         enumerable: srcDescriptor.enumerable,
         get: srcDescriptor.get,
         set: function (value) {
-          srcDescriptor.set.call(this, value);
-          if (!this.__xsoaSelfSrc && !this.__xsoaSkip) track(this);
+          /* Reused list rows already have a cached box: swap 640px cover art
+             for the right-sized variant before the browser requests it. */
+          var next =
+            !this.__xsoaSelfSrc && !this.__xsoaSkip
+              ? chooseVariant(String(value || ''), this.__xsoaBox || 0)
+              : null;
+          srcDescriptor.set.call(this, next || value);
+          if (!this.__xsoaSelfSrc && !this.__xsoaSkip) queueTrack(this);
         }
       });
     }
 
     var setAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function (name, value) {
+      if (name === 'src' && this.tagName === 'IMG' && !this.__xsoaSelfSrc && !this.__xsoaSkip) {
+        var next = chooseVariant(String(value || ''), this.__xsoaBox || 0);
+        setAttribute.call(this, name, next || value);
+        queueTrack(this);
+        return;
+      }
       setAttribute.call(this, name, value);
-      if (name === 'src' && this.tagName === 'IMG' && !this.__xsoaSelfSrc && !this.__xsoaSkip) track(this);
     };
 
     /* Catch images inserted via innerHTML / parser paths that bypass the
@@ -1325,7 +1437,7 @@
     function sweep() {
       try {
         var imgs = document.images;
-        for (var i = 0; i < imgs.length; i++) track(imgs[i]);
+        for (var i = 0; i < imgs.length; i++) queueTrack(imgs[i]);
       } catch (e) {}
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sweep, { once: true });
@@ -1572,6 +1684,8 @@
         if (name === 'spicyFps') cfg[name] = clampFps(value);
         else if (name === 'rafCap' || name === 'rafCapUnfocused' || name === 'rafCapBattery') {
           cfg[name] = clampRafCap(value);
+        } else if (name === 'awayIntervalMs') {
+          cfg[name] = Math.min(60000, Math.max(250, Math.round(Number(value) || 5000)));
         } else cfg[name] = Number(value);
       } else {
         cfg[name] = !!value;
@@ -1592,6 +1706,9 @@
         onBattery: rafRuntime.onBattery,
         installed: rafRuntime.installed,
         cssAnimationsPaused: !!(document.documentElement && document.documentElement.classList.contains('xsoa-away')),
+        timerThrottleActive:
+          !!cfg.awayTimers && (!!document.hidden || !document.hasFocus()),
+        awayIntervalMs: cfg.awayIntervalMs,
         p95Ms: rafRuntime.p95()
       };
     },
@@ -1690,6 +1807,7 @@
           imagesLazy: stats.imagesLazy,
           telemetryBlocked: stats.telemetryBlocked,
           gcRuns: stats.gcRuns,
+          intervalsThrottled: stats.intervalsThrottled,
           extensionsBlocked: stats.extensionsBlocked,
           blockedExtensions: blockedExt.slice(),
           blockedHits: stats.blockedHits,
