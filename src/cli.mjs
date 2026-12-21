@@ -481,7 +481,7 @@ Usage:
   xsoa prefs <k> <v>    Edit a Spotify pref (close Spotify first)
   xsoa shortcut         Create a "Spotify (xSOA)" desktop shortcut with all flags
   xsoa trim             Trim Spotify's working set once, right now
-  xsoa trimmer on|off   Background RAM trimmer while minimized/hidden (autostart)
+  xsoa trimmer on|off   Background RAM trimmer while Spotify is hidden or unfocused (autostart)
   xsoa trimmer status   Trimmer state, options, last pass and freed MB
 
   xsoa launch [--isolated] [--port N]   Start Spotify with CDP attached

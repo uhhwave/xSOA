@@ -2,14 +2,14 @@
 //
 // `src/trimmer/main.rs` is compiled locally with rustc into a small static
 // `bin/xsoa-trimmer.exe` (no runtime dependency, ~200 KB, raw Win32 FFI, no
-// crates). It watches Spotify's windows
-// and, after Spotify has been minimized / hidden in the tray for a short
-// delay, releases resident pages of Spotify's processes with EmptyWorkingSet
-// whenever a process holds more than a small budget for its role. While
-// Spotify is focused nothing is touched, and no limits or code are left in
-// Spotify's processes. Autostart is a per-user HKCU Run entry managed here;
-// the helper is built as a GUI-subsystem binary so Windows can launch it
-// directly without a script launcher or a console window.
+// crates). It watches Spotify's windows and, after Spotify has been minimized,
+// hidden in the tray or unfocused for a short delay, releases resident pages of
+// Spotify's processes with EmptyWorkingSet whenever a process holds more than a
+// small budget for its role. While Spotify is foreground nothing is touched,
+// and no limits or code are left in Spotify's processes. Autostart is a
+// per-user HKCU Run entry managed here; the helper is built as a GUI-subsystem
+// binary so Windows can launch it directly without a script launcher or a
+// console window.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFile, writeFile, rm, mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -28,6 +28,7 @@ const BACKUP = join(BACKUP_DIR, 'trimmer.json');
 
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const RUN_NAME = 'xSOA-Trimmer';
+const OPTIONS_VERSION = 2;
 
 function localAppData() {
   return process.env.LOCALAPPDATA || join(process.env.USERPROFILE, 'AppData', 'Local');
@@ -193,9 +194,14 @@ async function registerAutostart(unfocused, delaySec) {
   await mkdir(BACKUP_DIR, { recursive: true });
   let backup = await readBackup();
   if (!backup) {
-    backup = { name: RUN_NAME, key: RUN_KEY, previous: regQuery(RUN_NAME), options: { unfocused, delaySec } };
+    backup = {
+      name: RUN_NAME,
+      key: RUN_KEY,
+      previous: regQuery(RUN_NAME),
+      options: { v: OPTIONS_VERSION, unfocused, delaySec },
+    };
   } else {
-    backup.options = { unfocused, delaySec };
+    backup.options = { v: OPTIONS_VERSION, unfocused, delaySec };
   }
   await rm(LEGACY_VBS, { force: true });
   regSet(RUN_NAME, runCommand(unfocused, delaySec));
@@ -229,7 +235,7 @@ export async function stopTrimmer() {
   return { stopped: true, pid };
 }
 
-export async function startTrimmer({ unfocused = false, delaySec = 20 } = {}) {
+export async function startTrimmer({ unfocused = true, delaySec = 20 } = {}) {
   const build = await ensureTrimmerBuilt();
   if (!build.ok) return { ok: false, reason: build.reason };
 
@@ -258,7 +264,10 @@ export async function startTrimmer({ unfocused = false, delaySec = 20 } = {}) {
 export async function enableTrimmer({ unfocused, delaySec } = {}) {
   const existing = await readBackup();
   const previousOptions = existing?.options;
-  const finalUnfocused = unfocused === undefined ? Boolean(previousOptions?.unfocused) : Boolean(unfocused);
+  /* Pre-v2 backups defaulted to minimized/tray only; migrate them to the
+     unfocused default unless the user passed an explicit option. */
+  const keptOptions = previousOptions && Number(previousOptions.v) >= OPTIONS_VERSION ? previousOptions : null;
+  const finalUnfocused = unfocused === undefined ? (keptOptions ? Boolean(keptOptions.unfocused) : true) : Boolean(unfocused);
   const finalDelay =
     delaySec === undefined
       ? Number.isFinite(previousOptions?.delaySec)
@@ -325,8 +334,7 @@ export async function trimNow({ force = true } = {}) {
  * ------------------------------------------------------------------ */
 
 export async function applyTrimmer() {
-  const existing = await readBackup();
-  return enableTrimmer({ unfocused: existing?.options?.unfocused, delaySec: existing?.options?.delaySec });
+  return enableTrimmer({});
 }
 
 export async function restoreTrimmer() {
