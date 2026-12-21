@@ -187,6 +187,71 @@ window.addEventListener('load', function () {
     },
   },
   {
+    id: 'scrollbars-debounce-raf',
+    description: 'Coalesce OverlayScrollbars debug/debounce updates into a frame (or a 0 ms task when hidden) instead of timer churn',
+    risk: 'medium',
+    enabledByDefault: true,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from =
+        'if("number"==typeof t){let e=t?T:g,i=t?S:_;return r=>{let n=e(()=>r(),t);return()=>{i(n)}}}return t&&t._';
+      if (!content.includes(from)) return null;
+      const to =
+        'if("number"==typeof t){return r=>{let useRaf=!document.hidden&&!document.hasFocus(),n=useRaf?g(()=>r()):T(()=>r(),document.hidden?0:t);' +
+        'return()=>{useRaf?_(n):S(n)}}}return t&&t._';
+      return { content: content.replace(from, to) };
+    },
+  },
+  {
+    id: 'react-query-away-batching',
+    description: 'Coalesce React Query mutation notifications into 1 s batches while Spotify is away, flush on focus',
+    risk: 'medium',
+    enabledByDefault: true,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from =
+        'let r,n,a,o,s,l,c=i(18208).Zq,u=(r=[],n=0,a=e=>{e()},o=e=>{e()},s=c,{batch:e=>{let t;n++;try{t=e()}finally{let e;--n||(e=r,r=[],e.length&&s(()=>{o(()=>{e.forEach(e=>{a(e)})})}))}return t},batchCalls:e=>(...t)=>{l(()=>{e(...t)})},schedule:l=e=>{n?r.push(e):s(()=>{a(e)})},setNotifyFunction:e=>{a=e},setBatchNotifyFunction:e=>{o=e},setScheduler:e=>{s=e}});';
+      if (!content.includes(from)) return null;
+      const to =
+        'let r,n,a,o,s,l,c=i(18208).Zq,qp=[],qt=null,qf=()=>{let e=qp;qp=[];qt=null;e.length&&o(()=>{e.forEach(t=>{a(t)})})},' +
+        'qq=e=>{qp.push(...e);qt||(qt=setTimeout(qf,1e3))},u=(r=[],n=0,a=e=>{e()},o=e=>{e()},s=c,' +
+        '{batch:e=>{let t;n++;try{t=e()}finally{let e;--n||(e=r,r=[],e.length&&' +
+        '((document.hidden||!document.hasFocus())?qq(e):s(()=>{o(()=>{e.forEach(e=>{a(e)})})})))}return t},' +
+        'batchCalls:e=>(...t)=>{l(()=>{e(...t)})},schedule:l=e=>{n?r.push(e):s(()=>{a(e)})},' +
+        'setNotifyFunction:e=>{a=e},setBatchNotifyFunction:e=>{o=e},setScheduler:e=>{s=e}});' +
+        'if(typeof window!=="undefined"){window.addEventListener("focus",qf);' +
+        'document.addEventListener("visibilitychange",()=>{document.hidden||qf()})}';
+      return { content: content.replace(from, to) };
+    },
+  },
+  {
+    id: 'coalesce-top-layer-mutations',
+    description: 'Batch React Aria top-layer / live-announcer MutationObserver records into one frame instead of walking the DOM on every mutation',
+    risk: 'medium',
+    enabledByDefault: true,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const helper =
+        ';window.__xsoaTopLayerMO=window.__xsoaTopLayerMO||function(cb){var Native=MutationObserver,pending=[],scheduled=false;' +
+        'return new Native(function(records,observer){pending.push.apply(pending,records);if(scheduled)return;scheduled=true;' +
+        'var run=function(){scheduled=false;var batch=pending;pending=[];' +
+        'if(document.hidden||typeof requestAnimationFrame!=="function")setTimeout(function(){cb(batch.filter(function(r){return r.target&&r.target.isConnected}),observer)},0);' +
+        'else requestAnimationFrame(function(){cb(batch.filter(function(r){return r.target&&r.target.isConnected}),observer)})};run()})};';
+      let next = content;
+      if (!next.includes('window.__xsoaTopLayerMO')) next = helper + next;
+
+      const first =
+        'new MutationObserver(e=>{for(let t of e)if("childList"===t.type&&![...d,...p].some(e=>e.contains(t.target)))for(let e of t.addedNodes)(e instanceof HTMLElement||e instanceof SVGElement)&&("true"===e.dataset.liveAnnouncer||"true"===e.dataset.reactAriaTopLayer)?d.add(e):e instanceof Element&&h(e)})';
+      const second =
+        'new MutationObserver(e=>{for(let i of e)if("childList"===i.type&&i.target.isConnected&&![...l,...c].some(e=>J(e,i.target)))for(let e of i.addedNodes){var t;(e instanceof HTMLElement||e instanceof SVGElement)&&("true"===(t=e).dataset.liveAnnouncer||void 0!==t.dataset.reactAriaTopLayer)?l.add(e):e instanceof Element&&d(e)}})';
+      const hits = Number(next.includes(first)) + Number(next.includes(second));
+      if (!hits) return null;
+      next = next.split(first).join('new window.__xsoaTopLayerMO(e=>{for(let t of e)if("childList"===t.type&&![...d,...p].some(e=>e.contains(t.target)))for(let e of t.addedNodes)if(e.isConnected)(e instanceof HTMLElement||e instanceof SVGElement)&&("true"===e.dataset.liveAnnouncer||"true"===e.dataset.reactAriaTopLayer)?d.add(e):e instanceof Element&&h(e)})');
+      next = next.split(second).join('new window.__xsoaTopLayerMO(e=>{for(let i of e)if("childList"===i.type&&i.target.isConnected&&![...l,...c].some(e=>J(e,i.target)))for(let e of i.addedNodes)if(e.isConnected){var t;(e instanceof HTMLElement||e instanceof SVGElement)&&("true"===(t=e).dataset.liveAnnouncer||void 0!==t.dataset.reactAriaTopLayer)?l.add(e):e instanceof Element&&d(e)}})');
+      return { content: next };
+    },
+  },
+  {
     id: 'popper-skip-scale',
     description: 'Skip Popper scale detection (offsetWidth/offsetHeight + scrollWidth reads) for non-transformed elements',
     risk: 'experimental',
