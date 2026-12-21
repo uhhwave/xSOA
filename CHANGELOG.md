@@ -4,6 +4,11 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - 0.3.5 release fix
+
+The v0.3.4 workflow failed while packaging Windows because the staged resource
+bundle is a directory and the cleanup step did not recurse. Fixed the cleanup.
+
 ## 2026-12-21 - 0.3.4 performance pass 2 (framework level)
 
 - Added `xsoa bench [--seconds N] [--json]`: a passive LoAF/long-task benchmark

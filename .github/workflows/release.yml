@@ -52,7 +52,7 @@ jobs:
           Get-ChildItem (Join-Path $root 'Toolchains') -Recurse -Filter 'swift*.dll' -ErrorAction SilentlyContinue | Select-Object -First 12 | Copy-Item -Destination dist\
           $archive = Join-Path (Get-Location) "xsoa-${{ matrix.key }}.zip"
           Compress-Archive -Path dist\* -DestinationPath $archive -Force
-          Remove-Item dist\* -Force
+          Remove-Item dist\* -Recurse -Force
           Move-Item $archive dist\
 
       - uses: actions/upload-artifact@v4
