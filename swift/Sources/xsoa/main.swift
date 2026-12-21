@@ -1,9 +1,45 @@
 import Foundation
 import XSOACore
+#if os(Windows)
+import WinSDK
+#endif
+
+private enum Paint {
+    static let enabled: Bool = {
+        if ProcessInfo.processInfo.environment["NO_COLOR"] != nil { return false }
+        if ProcessInfo.processInfo.environment["TERM"] == "dumb" { return false }
+        #if os(Windows)
+        var mode: DWORD = 0
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE)
+        if GetConsoleMode(handle, &mode) {
+            mode |= DWORD(ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+            _ = SetConsoleMode(handle, mode)
+        }
+        #endif
+        return true
+    }()
+
+    private static let reset = "\u{1b}[0m"
+    private static let bold = "\u{1b}[1m"
+    private static let dim = "\u{1b}[2m"
+
+    static func title(_ text: String) -> String { wrap(text, bold + "\u{1b}[35m") }
+    static func head(_ text: String) -> String { wrap(text, bold + "\u{1b}[36m") }
+    static func ok(_ text: String) -> String { wrap(text, "\u{1b}[32m") }
+    static func warn(_ text: String) -> String { wrap(text, "\u{1b}[33m") }
+    static func bad(_ text: String) -> String { wrap(text, "\u{1b}[31m") }
+    static func value(_ text: String) -> String { wrap(text, "\u{1b}[36m") }
+    static func label(_ text: String) -> String { wrap(text, dim) }
+
+    private static func wrap(_ text: String, _ code: String) -> String {
+        enabled ? code + text + reset : text
+    }
+}
 
 @main
 struct XSOACommand {
     static func main() {
+        _ = Paint.enabled
         do {
             try run(Array(CommandLine.arguments.dropFirst()))
         } catch {
@@ -74,17 +110,17 @@ struct XSOACommand {
             let prefs = Prefs.status(info)
             let gpu = GPU.status(info)
             let trimmer = Trimmer.status(backupDir: backupDir())
-            print("Spotify \(info.spotifyVersion ?? "?")  (Spicetify \(info.spicetifyVersion ?? "?"))")
-            print("  xSOA runtime injected : \(runtime ? "yes" : "no")")
-            print("  patches               : \(ids.isEmpty ? "(none)" : ids.joined(separator: ", "))")
-            print("  launch flags          : \(info.launchFlags.isEmpty ? "(none)" : info.launchFlags.joined(separator: " "))")
-            print("  hardware acceleration : \(prefs.hardwareAcceleration)")
-            print("  GPU preference        : \(gpu.value ?? "not set")")
+            print(Paint.head("Spotify \(info.spotifyVersion ?? "?")  (Spicetify \(info.spicetifyVersion ?? "?"))"))
+            print("  \(Paint.label("xSOA runtime injected :")) \(runtime ? Paint.ok("yes") : Paint.bad("no"))")
+            print("  \(Paint.label("patches               :")) \(Paint.value(ids.isEmpty ? "(none)" : ids.joined(separator: ", ")))")
+            print("  \(Paint.label("launch flags          :")) \(Paint.value(info.launchFlags.isEmpty ? "(none)" : info.launchFlags.joined(separator: " ")))")
+            print("  \(Paint.label("hardware acceleration :")) \(Paint.value(prefs.hardwareAcceleration))")
+            print("  \(Paint.label("GPU preference        :")) \(Paint.value(gpu.value ?? "not set"))")
             let trimText = trimmer.running
                 ? "running (pid \(trimmer.pid ?? 0)), autostart \(trimmer.autostart ? "on" : "off")"
                 : "stopped, autostart \(trimmer.autostart ? "on" : "off")"
-            print("  memory trimmer        : \(trimmer.built ? trimText : "not built")")
-            print("  runtime files         : \(state?.created.joined(separator: ", ") ?? "(none)")")
+            print("  \(Paint.label("memory trimmer        :")) \(trimmer.built ? Paint.ok(trimText) : Paint.warn("not built"))")
+            print("  \(Paint.label("runtime files         :")) \(Paint.value(state?.created.joined(separator: ", ") ?? "(none)"))")
 
         case "apply":
             let info = PlatformDetector.detect()
@@ -97,13 +133,13 @@ struct XSOACommand {
             let flags = try Flags.apply(configURL: info.spicetifyConfig, backupDir: backupDir())
             let hardware = Prefs.setHardwareAcceleration(info, backupDir: backupDir())
             let gpu = GPU.setHighPerformance(info, backupDir: backupDir())
-            print("xSOA apply")
-            print("  ok    patches: \(patches.applied.map(\.id).joined(separator: ", "))")
-            for failure in patches.failed { print("        skipped \(failure)") }
-            print("  ok    flags: +\(flags.added.count) added (\(flags.total) total)")
-            print("  \(hardware ? "ok   " : "skip ") hardware acceleration")
-            print("  \(gpu ? "ok   " : "skip ") GPU preference")
-            print("Undo everything with:  xsoa restore")
+            print(Paint.title("xSOA apply"))
+            print("  \(Paint.ok("ok   ")) patches: \(Paint.value(patches.applied.map(\.id).joined(separator: ", ")))")
+            for failure in patches.failed { print("        \(Paint.warn("skipped")) \(failure)") }
+            print("  \(Paint.ok("ok   ")) flags: +\(flags.added.count) added (\(flags.total) total)")
+            print("  \(hardware ? Paint.ok("ok   ") : Paint.warn("skip ")) hardware acceleration")
+            print("  \(gpu ? Paint.ok("ok   ") : Paint.warn("skip ")) GPU preference")
+            print(Paint.label("Undo everything with:  xsoa restore"))
 
         case "optimize":
             let ids = args.dropFirst().first?.split(separator: ",").map(String.init)
@@ -123,11 +159,11 @@ struct XSOACommand {
             let flags = Flags.restore(configURL: info.spicetifyConfig, backupDir: backupDir())
             let prefs = Prefs.restore(backupDir: backupDir())
             let gpu = GPU.restore(backupDir: backupDir())
-            print("xSOA restore")
-            print("  patches : \(files ? "restored" : "no state found")")
-            print("  flags   : \(flags ? "restored" : "no flag backup")")
-            print("  prefs   : \(prefs ? "restored" : "no prefs backup")")
-            print("  gpu     : \(gpu ? "restored" : "no gpu backup")")
+            print(Paint.title("xSOA restore"))
+            print("  \(Paint.label("patches :")) \(files ? Paint.ok("restored") : Paint.warn("no state found"))")
+            print("  \(Paint.label("flags   :")) \(flags ? Paint.ok("restored") : Paint.warn("no flag backup"))")
+            print("  \(Paint.label("prefs   :")) \(prefs ? Paint.ok("restored") : Paint.warn("no prefs backup"))")
+            print("  \(Paint.label("gpu     :")) \(gpu ? Paint.ok("restored") : Paint.warn("no gpu backup"))")
 
         case "bench":
             let rest = Array(args.dropFirst())
@@ -172,14 +208,14 @@ struct XSOACommand {
             if asJSON {
                 print(pretty(result))
             } else {
-                print("xSOA bench: \(seconds)s")
-                print("  version       : \(result["version"] ?? "?")")
-                print("  long tasks    : \(Int(number(result["longTasks"])))  (\(Int(number(result["longTaskTotalMs"]))) ms total)")
-                print("  LoAF frames   : \(Int(number(result["loafFrames"])))")
-                print("  style/layout  : \(Int(number(result["styleLayoutMs"]))) ms")
-                print("  blocking      : \(Int(number(result["blockingMs"]))) ms")
-                print("  heap / nodes  : \(Int(number(result["heapMB"]))) MB / \(Int(number(result["nodes"])))")
-                print("  rAF p95       : \(number(result["p95Ms"])) ms")
+                print(Paint.title("xSOA bench: \(seconds)s"))
+                print("  \(Paint.label("version       :")) \(Paint.value(String(describing: result["version"] ?? "?")))")
+                print("  \(Paint.label("long tasks    :")) \(Paint.value("\(Int(number(result["longTasks"])))  (\(Int(number(result["longTaskTotalMs"]))) ms total)"))")
+                print("  \(Paint.label("LoAF frames   :")) \(Paint.value(String(Int(number(result["loafFrames"])))))")
+                print("  \(Paint.label("style/layout  :")) \(Paint.value("\(Int(number(result["styleLayoutMs"]))) ms"))")
+                print("  \(Paint.label("blocking      :")) \(Paint.value("\(Int(number(result["blockingMs"]))) ms"))")
+                print("  \(Paint.label("heap / nodes  :")) \(Paint.value("\(Int(number(result["heapMB"]))) MB / \(Int(number(result["nodes"])))"))")
+                print("  \(Paint.label("rAF p95       :")) \(Paint.value("\(number(result["p95Ms"])) ms"))")
                 print("  top scripts   : \(pretty(result["topScripts"]))")
             }
 
@@ -203,9 +239,10 @@ struct XSOACommand {
                 print("rafCap = \(pretty(result))")
             } else {
                 let report = dict(try CDP.evaluate("window.__xsoa ? window.__xsoa.report() : null"))
-                print("version : \(report["version"] ?? "not active")")
-                print("active  : \((report["active"] as? [String])?.joined(separator: ", ") ?? "(none)")")
-                print("failed  : \((report["failed"] as? [String])?.joined(separator: ", ") ?? "(none)")")
+                let failures = (report["failed"] as? [String]) ?? []
+                print("\(Paint.label("version :")) \(Paint.value(String(describing: report["version"] ?? "not active")))")
+                print("\(Paint.label("active  :")) \(Paint.value((report["active"] as? [String])?.joined(separator: ", ") ?? "(none)"))")
+                print("\(Paint.label("failed  :")) \(failures.isEmpty ? Paint.ok("(none)") : Paint.bad(failures.joined(separator: ", ")))")
                 print("cfg     : \(pretty(report["cfg"]))")
                 print("raf     : \(pretty(report["raf"]))")
                 print("stats   : \(pretty(report["stats"]))")
@@ -264,16 +301,17 @@ struct XSOACommand {
             let gpu = GPU.status(info)
             let trimmer = Trimmer.status(backupDir: backupDir())
             let state = PatchEngine.readState(in: backupDir())
-            print("xSOA doctor")
-            print("  platform  : \(info.kind.rawValue)")
-            print("  spotify   : \(info.spotifyVersion ?? "unknown") @ \(info.spotifyPath.path)")
-            print("  spicetify : \(info.spicetifyVersion ?? "not found")")
-            print("  xpui      : \(FileManager.default.fileExists(atPath: info.xpuiPath.appendingPathComponent("index.html").path) ? "present" : "missing")")
-            print("  patches   : \(state?.patches.count ?? 0)")
-            print("  flags     : \(info.launchFlags.count)")
-            print("  prefs     : \(prefs.hardwareAcceleration)")
-            print("  gpu       : \(gpu.value ?? "not set")")
-            print("  trimmer   : \(trimmer.built ? (trimmer.running ? "running" : "stopped") : "not built")")
+            print(Paint.title("xSOA doctor"))
+            print("  \(Paint.label("platform  :")) \(Paint.value(info.kind.rawValue))")
+            print("  \(Paint.label("spotify   :")) \(Paint.value("\(info.spotifyVersion ?? "unknown") @ \(info.spotifyPath.path)"))")
+            print("  \(Paint.label("spicetify :")) \(Paint.value(info.spicetifyVersion ?? "not found"))")
+            let xpuiOK = FileManager.default.fileExists(atPath: info.xpuiPath.appendingPathComponent("index.html").path)
+            print("  \(Paint.label("xpui      :")) \(xpuiOK ? Paint.ok("present") : Paint.bad("missing"))")
+            print("  \(Paint.label("patches   :")) \(Paint.value(String(state?.patches.count ?? 0)))")
+            print("  \(Paint.label("flags     :")) \(Paint.value(String(info.launchFlags.count)))")
+            print("  \(Paint.label("prefs     :")) \(Paint.value(prefs.hardwareAcceleration))")
+            print("  \(Paint.label("gpu       :")) \(Paint.value(gpu.value ?? "not set"))")
+            print("  \(Paint.label("trimmer   :")) \(trimmer.built ? (trimmer.running ? Paint.ok("running") : Paint.warn("stopped")) : Paint.warn("not built"))")
 
         case "update":
             let mode = args.dropFirst().first ?? "check"
