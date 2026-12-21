@@ -4,6 +4,43 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - runtime 1.7.0 (core strain pass)
+
+Idle CPU profiles of the running client showed two self-inflicted costs: the
+scroll-write hook's `scrollTop` getter burned ~400 ms per 5 s forcing layout,
+and the image hook did observer/preload work synchronously inside Spotify's
+React render path. This pass removes both and cuts UBI/prefetch work at boot.
+
+### Runtime
+
+- `scrollNoop` is now off by default (still available as an opt-in experiment).
+  Existing v5 configs get it reset to `false` once; `CFG_VERSION = 6`.
+- **Away-time interval throttle** (`awayTimers`, default on): `setInterval`
+  callbacks for intervals shorter than `awayIntervalMs` (default 5 s) fire at
+  most once per window while Spotify is hidden or unfocused. Auth/refresh/cache
+  timers are unchanged. `rafInfo()` reports `timerThrottleActive`;
+  stats expose `intervalsThrottled`.
+- **Image pipeline** work is queued to one native frame after the `src` write
+  instead of running inside the setter. Known 640 px cover variants (including
+  the newer `ab67616d0000aa54` prefix) are rewritten before the native write
+  when an element's cached size is known, so smaller art is fetched directly.
+
+### Bundle patches
+
+- **`disable-ubi-impression-polling`** now also replaces
+  `addToObservableEntities()` with a no-op unsubscribe. Impression logging and
+  segment timekeepers were already early-returned, so the per-element
+  `IntersectionObserver`, entity maps and closures were pure overhead.
+- **`defer-route-prefetch`** (new, default on) moves the ~1 MB route-chunk
+  prefetch hints in `xpui-snapshot.js` to `requestIdleCallback` after load.
+
+### Verification
+
+- All default transforms match the backed-up originals and parse as valid JS.
+- Live checks: runtime `1.7.0` active with no failures, `scrollNoop` absent,
+  away throttle engages when unfocused, patched UBI/prefetch files served,
+  Spicetify 2.46.7 and mods loaded, extension filter off.
+
 ## 2026-12-21 - runtime 1.6.0 (Spotify internals pass)
 
 ### Runtime

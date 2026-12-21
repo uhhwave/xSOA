@@ -27,12 +27,17 @@ it is built to sit alongside Spicetify.
     settings merge without touching stored settings)
   - console noise filtering by module prefix, plus per-message burst dedupe
     for repeated chatter
-  - ResizeObserver coalescing, no-op scroll write skipping, GPU adapter hint,
-    safe CSS (no backdrop blur, no smooth scroll), preconnect hints
-  - image pipeline: Spotify cover-art downscaling for small thumbnails,
+  - ResizeObserver coalescing, GPU adapter hint, safe CSS (no backdrop blur,
+    no smooth scroll), preconnect hints. The old scroll-write no-op hook is
+    off by default: reading `scrollTop` before a write forced layout.
+  - away interval throttle (`awayTimers`, default on): intervals shorter than
+    `awayIntervalMs` (5 s) fire at most once per window while the app is hidden
+    or unfocused; long-lived auth/refresh/cleanup timers are left alone
+  - image pipeline: cover-art downscaling for small thumbnails,
     `decoding="async"`, and `loading="lazy"` / low `fetchpriority` for small
-    offscreen art, driven by `ResizeObserver` + `IntersectionObserver` with no
-    synchronous layout reads
+    offscreen art. Work is batched one frame after the src write and known 640
+    variants are rewritten before the request when a cached element size is
+    available, so no layout is read inside Spotify's render path.
   - telemetry upload stub: Sentry, Spotify pixel and `melody` log uploads are
     answered locally with `202 Accepted` (license and app APIs untouched)
   - away-time GC: one `window.gc()` pass 15 s after Spotify becomes hidden or
@@ -50,11 +55,12 @@ it is built to sit alongside Spicetify.
   and restored by `xsoa restore`.
 - **Bundle patches** - reversible edits to Spotify's `xpui` web files. Default
   on are the runtime shim, deferred Marketplace loader, UBI highlight observer
-  off, UBI impression polling off, event-driven focus tracking instead of the
-  500 ms `hasFocus()` poll, Lottie animations paused offscreen/hidden/unfocused,
-  Sentry init disabled, a 1 s floating-ui scrollable cache, and telemetry
-  preconnect hints stripped from `index.html`. Riskier Popper-scale and
-  no-animation patches stay experimental/off.
+  off, UBI impression tracking off (no poll, no per-element observer),
+  event-driven focus tracking instead of the 500 ms `hasFocus()` poll, Lottie
+  animations paused offscreen/hidden/unfocused, Sentry init disabled, a 1 s
+  floating-ui scrollable cache, telemetry preconnect hints stripped from
+  `index.html`, and route-chunk prefetching deferred until after load/idle.
+  Riskier Popper-scale and no-animation patches stay experimental/off.
 - **Memory trimmer** — a small Rust helper (`bin/xsoa-trimmer.exe`, built from
   `src/trimmer/main.rs` with `rustc`, no crates) that calls `EmptyWorkingSet`
   on Spotify processes after the app has been minimized, hidden, or unfocused
@@ -117,9 +123,9 @@ the CLI or live via `window.__xsoa.set(name, value)`:
 - `node src/cli.mjs runtime set rafCapUnfocused 0` disables the unfocused cap.
 - `node src/cli.mjs runtime set rafCapBattery 0` disables the battery cap.
 - `node src/cli.mjs runtime set preconnect off` or `set imgDownscale off`
-  toggles a single feature; `set blockTelemetry off`, `set gcHidden off`, or
-  `set awayAnimations off` disables the upload stub, away-time GC, or away
-  CSS animation pause.
+  toggles a single feature; `set blockTelemetry off`, `set gcHidden off`,
+  `set awayAnimations off`, or `set awayTimers off` disables the upload stub,
+  away-time GC, away CSS animation pause, or away-time interval throttle.
 - `node src/cli.mjs trimmer on --no-unfocused` keeps trimming limited to
   minimized/tray states; plain `trimmer on` includes unfocused/occluded.
 - `node src/cli.mjs mods filter on` enables the optional extension filter.
