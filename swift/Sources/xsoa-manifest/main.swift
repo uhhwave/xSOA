@@ -20,6 +20,16 @@ struct ManifestBuilder {
             guard let idx = entry.firstIndex(of: "=") else { continue }
             let key = String(entry[entry.startIndex..<idx])
             let path = String(entry[entry.index(after: idx)...])
+            guard !path.isEmpty,
+                  FileManager.default.fileExists(atPath: path),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw NSError(
+                    domain: "xsoa-manifest",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "Missing or invalid asset for key \(key): \(path)"]
+                )
+            }
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let name = URL(fileURLWithPath: path).lastPathComponent
             assets[key] = [

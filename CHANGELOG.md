@@ -4,6 +4,13 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - 0.3.3 release fix
+
+The v0.3.2 release workflow built the Linux packages correctly but uploaded the
+Windows staging files instead of the ZIP, so manifest generation failed. This
+release fixes the Windows artifact packaging and adds strict missing-asset
+checks to the manifest builder.
+
 ## 2026-12-21 - Linux packages and installers
 
 - Linux releases now ship `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and a portable

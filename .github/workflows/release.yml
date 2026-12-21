@@ -47,7 +47,10 @@ jobs:
           $root = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
           Get-ChildItem (Join-Path $root 'Runtimes') -Recurse -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
           Get-ChildItem (Join-Path $root 'Toolchains') -Recurse -Filter 'swift*.dll' -ErrorAction SilentlyContinue | Select-Object -First 12 | Copy-Item -Destination dist\
-          Compress-Archive -Path dist\* -DestinationPath "xsoa-${{ matrix.key }}.zip" -Force
+          $archive = Join-Path (Get-Location) "xsoa-${{ matrix.key }}.zip"
+          Compress-Archive -Path dist\* -DestinationPath $archive -Force
+          Remove-Item dist\* -Force
+          Move-Item $archive dist\
 
       - uses: actions/upload-artifact@v4
         with:
@@ -74,6 +77,12 @@ jobs:
           RPM=$(find artifacts -name 'xsoa-*.rpm' | head -n1)
           ARCH=$(find artifacts -name 'xsoa-*.pkg.tar.zst' | head -n1)
           ZIP=$(find artifacts -name 'xsoa-windows-x86_64.zip' | head -n1)
+          for artifact in "$TAR" "$DEB" "$RPM" "$ARCH" "$ZIP"; do
+            if [[ -z "$artifact" || ! -f "$artifact" ]]; then
+              echo "missing release artifact: $artifact" >&2
+              exit 1
+            fi
+          done
           swift build -c release --package-path swift
           swift/.build/release/xsoa-manifest "$VERSION" manifest.json \
             "linux-x86_64=$TAR" "linux-deb-x86_64=$DEB" \
