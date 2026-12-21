@@ -308,6 +308,7 @@ async function main() {
         console.log(
           `Spicy Lyrics tuning: ${info.tune ? 'on' : 'off'} | frame cap ${capText} | developer mode ${info.tune ? 'forced off' : 'left to Spicy'}`,
         );
+        if (info.smartPacing) console.log(`  smart pacing: ${info.globalRafCap} fps right now (base ${info.baseRafCap} fps)`);
         console.log(`  installed: ${data.installed ? 'yes' : 'not seen yet'} | loaded this session: ${data.loaded ? 'yes' : 'no'}`);
         console.log(`  effective settings: ${info.effective ? JSON.stringify(info.effective) : '(none)'}`);
         console.log(`  stored SL:settings: ${info.raw ?? '(unset)'}`);
@@ -481,7 +482,7 @@ Usage:
   xsoa shortcut         Create a "Spotify (xSOA)" desktop shortcut with all flags
   xsoa trim             Trim Spotify's working set once, right now
   xsoa trimmer on|off   Background RAM trimmer while minimized/hidden (autostart)
-  xsoa trimmer status   Trimmer state, options and last pass
+  xsoa trimmer status   Trimmer state, options, last pass and freed MB
 
   xsoa launch [--isolated] [--port N]   Start Spotify with CDP attached
   xsoa stop                             Stop the instance started by xsoa
@@ -492,9 +493,9 @@ Usage:
   xsoa spicy            Spicy Lyrics tuning status (frame cap + dev mode off)
   xsoa spicy on|off     Toggle Spicy Lyrics tuning (reload to apply)
   xsoa spicy fps <n>    Frame cap for Spicy Lyrics, 15-240 (default 60; reload to apply)
-  xsoa runtime                          Live runtime stats from the running Spotify
+  xsoa runtime                          Live runtime stats from the running Spotify (incl. raf state + p95)
   xsoa runtime raf <0|15-240>           Cap page JS animation frames (default 60; 0 = off)
-  xsoa runtime set <key> <value>        Change a runtime feature (e.g. preconnect off)
+  xsoa runtime set <key> <value>        Change a runtime feature (e.g. rafCapBattery 0, preconnect off)
   xsoa loaf [--json] [--from N]         Long-frame attribution (scripts/invokers/style+layout)
   xsoa hud [on|off]                     Toggle the in-app performance pill
   xsoa monitor / monitor-stop           Long-running live profiler
