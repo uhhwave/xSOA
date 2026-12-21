@@ -19,6 +19,7 @@
 //   main 40 MB, renderer 40 MB, gpu 24 MB, utility 16 MB, helper 10 MB,
 //   crashpad 6 MB, audio 46 MB.
 #![allow(non_snake_case)]
+#![windows_subsystem = "windows"]
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -419,6 +420,7 @@ struct DaemonState<'a> {
     trims: u32,
     total_freed: f64,
     last_freed: f64,
+    last_pass_at: u64,
     last_stats: &'a [ProcStat],
 }
 
@@ -434,7 +436,7 @@ impl<'a> DaemonState<'a> {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{{\"updatedAtMs\":{},\"daemonPid\":{},\"processName\":\"{}\",\"background\":{},\"unfocused\":{},\"delaySec\":{},\"passes\":{},\"trims\":{},\"freedMB\":{},\"lastFreedMB\":{},\"processes\":[",
+            "{{\"updatedAtMs\":{},\"daemonPid\":{},\"processName\":\"{}\",\"background\":{},\"unfocused\":{},\"delaySec\":{},\"passes\":{},\"trims\":{},\"freedMB\":{},\"lastFreedMB\":{},\"lastPassAtMs\":{},\"processes\":[",
             now_ms(),
             pid,
             json_escape(self.process_name),
@@ -445,6 +447,7 @@ impl<'a> DaemonState<'a> {
             self.trims,
             round1(self.total_freed),
             round1(self.last_freed),
+            self.last_pass_at,
         );
         for (i, s) in self.last_stats.iter().enumerate() {
             if i > 0 {
@@ -526,6 +529,7 @@ fn main() {
     let mut trims: u32 = 0;
     let mut total_freed: f64 = 0.0;
     let mut last_freed: f64 = 0.0;
+    let mut last_pass_at: u64 = 0;
     let mut background_since: Option<u64> = None;
     let mut last_pass: u64 = 0;
     let mut last_write: u64 = 0;
@@ -573,6 +577,7 @@ fn main() {
             total_freed += freed;
             last_freed = freed;
             passes += 1;
+            last_pass_at = now;
             last_stats = stats;
             last_pass = now;
             last_write = now;
@@ -595,6 +600,7 @@ fn main() {
                 trims,
                 total_freed,
                 last_freed,
+                last_pass_at,
                 last_stats: &last_stats,
             };
             daemon.write(background, self_pid);

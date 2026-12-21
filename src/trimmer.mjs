@@ -7,7 +7,9 @@
 // delay, releases resident pages of Spotify's processes with EmptyWorkingSet
 // whenever a process holds more than a small budget for its role. While
 // Spotify is focused nothing is touched, and no limits or code are left in
-// Spotify's processes. Autostart is a per-user HKCU Run entry managed here.
+// Spotify's processes. Autostart is a per-user HKCU Run entry managed here;
+// the helper is built as a GUI-subsystem binary so Windows can launch it
+// directly without a script launcher or a console window.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { readFile, writeFile, rm, mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -17,7 +19,9 @@ const ROOT = process.cwd();
 const BIN_DIR = join(ROOT, 'bin');
 const EXE = join(BIN_DIR, 'xsoa-trimmer.exe');
 const SOURCE = join(ROOT, 'src', 'trimmer', 'main.rs');
-const VBS = join(BIN_DIR, 'xsoa-trimmer-hidden.vbs');
+// Older builds hid the console through this generated VBS launcher. Kept
+// only for migration/cleanup of existing installs.
+const LEGACY_VBS = join(BIN_DIR, 'xsoa-trimmer-hidden.vbs');
 
 const BACKUP_DIR = join(ROOT, '.xsoa-backup');
 const BACKUP = join(BACKUP_DIR, 'trimmer.json');
@@ -135,7 +139,7 @@ export async function runningDaemonPid() {
 }
 
 /* ------------------------------------------------------------------ *
- * Autostart (HKCU Run entry pointing at a hidden VBS launcher)
+ * Autostart (direct HKCU Run entry, no script launcher)
  * ------------------------------------------------------------------ */
 
 function regQuery(name) {
@@ -167,11 +171,14 @@ function regDelete(name) {
   }
 }
 
-async function writeLauncher(unfocused, delaySec) {
-  await mkdir(BIN_DIR, { recursive: true });
-  const cmd = `"${EXE}" --daemon --delay=${delaySec}${unfocused ? ' --unfocused' : ''} --state="${statePath()}"`;
-  const vbs = `Set sh = CreateObject("WScript.Shell")\r\nsh.Run "${cmd.replace(/"/g, '""')}", 0, False\r\n`;
-  await writeFile(VBS, vbs);
+function runCommand(unfocused, delaySec) {
+  return `"${EXE}" --daemon --delay=${delaySec}${unfocused ? ' --unfocused' : ''} --state="${statePath()}"`;
+}
+
+function isOurRunValue(value) {
+  if (!value) return false;
+  const low = value.toLowerCase();
+  return low.includes(EXE.toLowerCase()) || low.includes('xsoa-trimmer-hidden.vbs');
 }
 
 async function readBackup() {
@@ -190,10 +197,14 @@ async function registerAutostart(unfocused, delaySec) {
   } else {
     backup.options = { unfocused, delaySec };
   }
-  await writeLauncher(unfocused, delaySec);
-  regSet(RUN_NAME, `wscript.exe "${VBS}"`);
+  await rm(LEGACY_VBS, { force: true });
+  regSet(RUN_NAME, runCommand(unfocused, delaySec));
   await writeFile(BACKUP, JSON.stringify(backup, null, 2));
   return backup;
+}
+
+async function cleanupLegacyLauncher() {
+  await rm(LEGACY_VBS, { force: true });
 }
 
 /* ------------------------------------------------------------------ *
@@ -225,7 +236,8 @@ export async function startTrimmer({ unfocused = false, delaySec = 20 } = {}) {
   const current = await runningDaemonPid();
   if (current) {
     const state = await readTrimmerState();
-    if (state && !!state.unfocused === !!unfocused && state.delaySec === delaySec) {
+    // A freshly rebuilt exe only takes effect after a restart.
+    if (!build.built && state && !!state.unfocused === !!unfocused && state.delaySec === delaySec) {
       return { ok: true, started: false, pid: current, unfocused, delaySec };
     }
     await stopTrimmer();
@@ -267,6 +279,7 @@ export async function disableTrimmer() {
   if (backup.previous === null || backup.previous === undefined) regDelete(RUN_NAME);
   else regSet(RUN_NAME, backup.previous);
   await rm(BACKUP, { force: true });
+  await cleanupLegacyLauncher();
   return { ok: true, ...stopped, autostartRemoved: true };
 }
 
@@ -281,7 +294,7 @@ export async function trimmerStatus() {
     buildError: build.reason ?? null,
     running: Boolean(pid),
     pid,
-    autostart: Boolean(runValue && runValue.includes('xsoa-trimmer-hidden.vbs')),
+    autostart: isOurRunValue(runValue),
     runValue,
     options: backup?.options ?? null,
     state,
@@ -323,14 +336,17 @@ export async function restoreTrimmer() {
     if (backup.previous === null || backup.previous === undefined) regDelete(RUN_NAME);
     else regSet(RUN_NAME, backup.previous);
     await rm(BACKUP, { force: true });
+    await cleanupLegacyLauncher();
     return { restored: true, stopped: stopped.stopped, autostartRestored: true };
   }
   // No backup, but remove a leftover registration of ours if present.
   const runValue = regQuery(RUN_NAME);
-  if (runValue && runValue.includes('xsoa-trimmer-hidden.vbs')) {
+  if (isOurRunValue(runValue)) {
     regDelete(RUN_NAME);
+    await cleanupLegacyLauncher();
     return { restored: true, stopped: stopped.stopped, autostartRestored: true };
   }
+  await cleanupLegacyLauncher();
   return { restored: false, reason: 'no trimmer backup', stopped: stopped.stopped };
 }
 
@@ -345,8 +361,13 @@ export function formatTrimmer(status) {
   if (opts) lines.push(`  policy: minimized / tray${opts.unfocused ? ' / unfocused' : ''}, delay ${opts.delaySec ?? 20}s`);
   const st = status.state;
   if (st) {
+    let lastPass = '';
+    if (st.lastPassAtMs > 0 && Number.isFinite(Number(st.updatedAtMs))) {
+      const ago = Math.max(0, Math.round((Date.now() - st.lastPassAtMs) / 1000));
+      lastPass = ` | last pass ${ago}s ago`;
+    }
     lines.push(
-      `  background now: ${st.background ? 'yes' : 'no'} | passes ${st.passes ?? 0} | trims ${st.trims ?? 0} | freed ${st.freedMB ?? 0} MB total (last ${st.lastFreedMB ?? 0} MB)`,
+      `  background now: ${st.background ? 'yes' : 'no'} | passes ${st.passes ?? 0} | trims ${st.trims ?? 0} | freed ${st.freedMB ?? 0} MB total (last ${st.lastFreedMB ?? 0} MB)${lastPass}`,
     );
     const procs = (st.processes ?? []).filter((p) => p.wsBeforeMB >= 0);
     if (procs.length) {
