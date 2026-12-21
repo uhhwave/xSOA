@@ -151,6 +151,32 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed between runtime versions and
 - Backups and state live in `.xsoa-backup/` (git-ignored).
 - Generated artifacts (`bin/`, `benchmarks/`) are git-ignored.
 
+## Swift CLI (preview)
+
+`swift/` contains a Swift rewrite of the CLI/orchestration layer. It keeps the
+JavaScript runtime unchanged (it must run inside Spotify's renderer) and keeps
+the Windows Rust trimmer as-is. The Swift build embeds the runtime file, ports
+all patch transforms with backup/restore state, reads Spicetify's INI, applies
+the same launch flags, and supports Linux system installs (deb/rpm and Arch
+`.pkg.tar.zst` layouts) in addition to Windows.
+
+Build and run it with:
+
+```sh
+cd swift
+swift build -c release
+.build/release/xsoa status
+```
+
+Commands currently implemented: `version`, `detect`, `status`, `apply`,
+`optimize <ids>`, `restore`, and `update`. Until Swift/Node parity is released,
+the Node CLI remains authoritative for daily use.
+
+`update` reads the release manifest published by GitHub Actions and verifies
+SHA-256 checksums before staging a silent self-update; the updater then
+re-applies patches when Spotify's version changed. The injected runtime and
+mod files are never replaced by the updater.
+
 ## License
 
 AGPL-3.0-only. See [LICENSE](LICENSE).

@@ -1,8 +1,11 @@
-# Local runtime state (backups, benchmark output, built trimmer binary)
+# Local runtime state (backups, benchmark output, built binaries)
 .xsoa-backup/
 benchmarks/
 bin/
 node_modules/
+swift/.build/
+swift/dist/
+dist/
 
 # Editor / OS noise
 .DS_Store

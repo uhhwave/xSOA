@@ -4,6 +4,19 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - Swift CLI foundation
+
+- Added `swift/` Swift package: portable CLI/orchestrator with a `Platform`
+  detector (Windows, Linux deb/rpm/Arch layouts), INI reader, patch engine with
+  SHA-256 backup state, launch-flag manager, embedded runtime resource, patch
+  transform port, and release-manifest/verification types for the updater.
+- Added CI workflows for Node syntax/patch fixtures and Swift build/test on
+  Linux and Windows; release workflow builds platform artifacts, checksums, and
+  a `manifest.json` for the silent autoupdater.
+- Added `scripts/check-patches.mjs` and `scripts/make-manifest.mjs`.
+- The browser runtime and Rust trimmer are unchanged; Node CLI remains
+  authoritative until Swift parity is released.
+
 ## 2026-12-21 - bundle-only pass (hot path rewrite)
 
 A source-offset LoAF trace of a 23 s minimized boot identified the remaining
