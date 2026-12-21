@@ -4,6 +4,15 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-22 - 0.3.8 shared state and installed trimmer
+
+- CLI state now lives in a stable user location (`%LOCALAPPDATA%\xSOA\.xsoa-backup`
+  on Windows, `~/.local/share/xsoa/state` on Linux) instead of the current
+  directory or the source checkout. Source checkouts are migrated on first run.
+- `install.ps1` migrates existing state and the Rust trimmer from a previous
+  source checkout, so installed `xsoa apply` and `xsoa trimmer` work immediately.
+- Windows release ZIP now includes `xsoa-trimmer.exe`.
+
 ## 2026-12-21 - 0.3.7 location fix
 
 - CLI now resolves its project/install root from the executable path (or

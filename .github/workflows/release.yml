@@ -28,6 +28,13 @@ jobs:
         shell: bash
         run: swift build -c release
 
+      - name: Build trimmer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          rustc --edition=2021 -C opt-level=s -C panic=abort -C strip=symbols src/trimmer/main.rs -o dist/xsoa-trimmer.exe
+
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         shell: bash

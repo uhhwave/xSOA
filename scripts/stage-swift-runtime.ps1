@@ -30,4 +30,7 @@ try {
 }
 finally { Pop-Location }
 
+$trimmer = Join-Path $root 'bin\xsoa-trimmer.exe'
+if (Test-Path $trimmer) { Write-Host "Trimmer already staged at $trimmer" }
+
 Write-Host "Staged xsoa.exe and Swift runtime in $bin"

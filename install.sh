@@ -51,6 +51,21 @@ echo "$SHA  $TMP/$NAME" | sha256sum -c -
 SUDO=""
 if [[ $EUID -ne 0 ]] && command -v sudo >/dev/null; then SUDO="sudo"; fi
 
+OLD_ROOT=""
+if command -v xsoa >/dev/null 2>&1; then
+  OLD_BIN="$(command -v xsoa)"
+  OLD_ROOT="$(dirname "$OLD_BIN")"
+  if [[ ! -f "$OLD_ROOT/xsoa" && -f "$(dirname "$OLD_ROOT")/xsoa" ]]; then
+    OLD_ROOT="$(dirname "$OLD_ROOT")"
+  fi
+fi
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/xsoa/state"
+if [[ -n "$OLD_ROOT" && -d "$OLD_ROOT/.xsoa-backup" ]]; then
+  mkdir -p "$STATE_DIR"
+  cp -a "$OLD_ROOT/.xsoa-backup/." "$STATE_DIR/" 2>/dev/null || true
+  echo "Migrated xSOA state from $OLD_ROOT/.xsoa-backup"
+fi
+
 case "$METHOD" in
   deb)
     $SUDO apt install -y "$TMP/$NAME"

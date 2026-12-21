@@ -67,8 +67,40 @@ struct XSOACommand {
         return exe.deletingLastPathComponent()
     }
 
+    private static func stateDir() -> URL {
+        if let override = ProcessInfo.processInfo.environment["XSOA_STATE"], !override.isEmpty {
+            return URL(fileURLWithPath: override).standardizedFileURL
+        }
+        #if os(Windows)
+        let base = ProcessInfo.processInfo.environment["LOCALAPPDATA"]
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("AppData/Local").path
+        return URL(fileURLWithPath: base).appendingPathComponent("xSOA/.xsoa-backup")
+        #else
+        let base = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/share").path
+        return URL(fileURLWithPath: base).appendingPathComponent("xsoa/state")
+        #endif
+    }
+
     private static func backupDir() -> URL {
-        projectRoot().appendingPathComponent(".xsoa-backup")
+        let target = stateDir()
+        let fm = FileManager.default
+        let stateFile = target.appendingPathComponent("state.json")
+        if !fm.fileExists(atPath: stateFile.path) {
+            let legacy = projectRoot().appendingPathComponent(".xsoa-backup/state.json")
+            if fm.fileExists(atPath: legacy.path) {
+                try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+                if let items = try? fm.contentsOfDirectory(at: legacy.deletingLastPathComponent(), includingPropertiesForKeys: nil) {
+                    for item in items where item.lastPathComponent != "trimmer.json" {
+                        let dest = target.appendingPathComponent(item.lastPathComponent)
+                        if !fm.fileExists(atPath: dest.path) {
+                            try? fm.copyItem(at: item, to: dest)
+                        }
+                    }
+                }
+            }
+        }
+        return target
     }
 
     private static func readText(_ url: URL) -> String? {

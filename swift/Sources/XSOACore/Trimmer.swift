@@ -14,8 +14,11 @@ public enum Trimmer {
 
     public static func status(root: URL, backupDir: URL) -> TrimmerStatus {
         #if os(Windows)
-        let exe = root.appendingPathComponent("bin/xsoa-trimmer.exe")
-        let built = FileManager.default.fileExists(atPath: exe.path)
+        let fm = FileManager.default
+        let sourceExe = root.appendingPathComponent("bin/xsoa-trimmer.exe")
+        let installedExe = root.appendingPathComponent("xsoa-trimmer.exe")
+        let exe = fm.fileExists(atPath: installedExe.path) ? installedExe : sourceExe
+        let built = fm.fileExists(atPath: exe.path)
         let tasklist = ProcessRunner.run(
             #"C:\Windows\System32\tasklist.exe"#,
             arguments: ["/FI", "IMAGENAME eq xsoa-trimmer.exe", "/NH"]
