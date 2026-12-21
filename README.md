@@ -1,8 +1,10 @@
-# xSOA
+# xSOA (EXP)
 
 xSOA is a performance layer for the Spotify desktop app on Windows and Linux. It hooks in
 before Spotify's web UI boots, cuts wasted work inside the client, and
 reclaims memory once you're done looking at it.
+
+This is super experimental, and it has some issues I still haven't gotten around fixing yet but I made this out of need 🙏
 
 Everything is reversible with one command (`xsoa restore`). xSOA does not
 modify Spotify's native binaries or any Spicetify/Marketplace mod files, and
