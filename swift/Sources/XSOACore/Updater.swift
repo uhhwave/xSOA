@@ -72,6 +72,20 @@ public enum Updater {
         return try JSONDecoder().decode(ReleaseManifest.self, from: result.get())
     }
 
+    public static func download(from url: URL) throws -> Data {
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: Result<Data, Error>!
+        let task = URLSession.shared.dataTask(with: url) { data, _, error in
+            if let error { result = .failure(error) }
+            else if let data { result = .success(data) }
+            else { result = .failure(NSError(domain: "xsoa", code: 4, userInfo: nil)) }
+            semaphore.signal()
+        }
+        task.resume()
+        semaphore.wait()
+        return try result.get()
+    }
+
     public static func verify(_ data: Data, sha256 expected: String) -> Bool {
         SHA256.hash(data: data).lowercased() == expected.lowercased()
     }
@@ -88,6 +102,35 @@ public enum Updater {
         let staged = directory.appendingPathComponent(name)
         try data.write(to: staged, options: .atomic)
         return staged
+    }
+
+    /// Extracts a release archive (tar.gz on Linux, zip on Windows) into a
+    /// staging directory and returns the path of the new executable.
+    public static func extract(data: Data, to directory: URL, executableName: String) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let archive = directory.appendingPathComponent("xsoa-release-archive")
+        try data.write(to: archive, options: .atomic)
+
+        #if os(Windows)
+        let zip = directory.appendingPathComponent("xsoa-release.zip")
+        try? FileManager.default.removeItem(at: zip)
+        try FileManager.default.moveItem(at: archive, to: zip)
+        let script = "Expand-Archive -Force -LiteralPath '\(zip.path)' -DestinationPath '\(directory.path)'"
+        let result = ProcessRunner.run(
+            #"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#,
+            arguments: ["-NoProfile", "-Command", script]
+        )
+        if result.code != 0 {
+            throw NSError(domain: "xsoa", code: 7, userInfo: [NSLocalizedDescriptionKey: result.stderr])
+        }
+        #else
+        let result = ProcessRunner.run("/usr/bin/tar", arguments: ["-xzf", archive.path, "-C", directory.path])
+        if result.code != 0 {
+            throw NSError(domain: "xsoa", code: 8, userInfo: [NSLocalizedDescriptionKey: result.stderr])
+        }
+        #endif
+
+        return directory.appendingPathComponent(executableName)
     }
 
     public static func finalize(executableURL: URL, stagedURL: URL) throws {

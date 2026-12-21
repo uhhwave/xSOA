@@ -13,7 +13,10 @@ public struct INIDocument {
 
     public init(text: String) {
         var current: Section?
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for raw in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix(";") || line.hasPrefix("#") { continue }
             if line.hasPrefix("["), line.hasSuffix("]") {

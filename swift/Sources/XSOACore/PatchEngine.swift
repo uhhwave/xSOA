@@ -72,7 +72,7 @@ public enum PatchEngine {
         var applied: [AppliedPatch] = []
         var failed: [String] = []
 
-        let targetRels = Set(ids.compactMap { patches.first(where: { $0.id == $1 })?.target })
+        let targetRels = Set(ids.compactMap { id in patches.first(where: { $0.id == id })?.target })
 
         // Restore previously patched targets that are not part of this run.
         for rel in oldBackups.sorted() {

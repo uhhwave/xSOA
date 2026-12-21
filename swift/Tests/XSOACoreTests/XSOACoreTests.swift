@@ -12,7 +12,7 @@ final class XSOACoreTests: XCTestCase {
     }
 
     func testINIRoundTrip() {
-        var ini = INIDocument(text: "[Setting]\nspotify_path = C:/Spotify\n")
+        var ini = INIDocument(text: "[Setting]\r\nspotify_path = C:/Spotify\r\n")
         XCTAssertEqual(ini.value(section: "Setting", key: "spotify_path"), "C:/Spotify")
         ini.setValue(section: "Setting", key: "spotify_launch_flags", value: "--no-pings")
         XCTAssertTrue(ini.text().contains("spotify_launch_flags = --no-pings"))
@@ -55,6 +55,24 @@ final class XSOACoreTests: XCTestCase {
             }
         }
         XCTAssertTrue(missing.isEmpty, "transforms failed: \(missing.joined(separator: ", "))")
+    }
+
+    func testFlagsApplyPreservesOtherKeys() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("xsoa-flags-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let config = dir.appendingPathComponent("config-xpui.ini")
+        try "[Setting]\r\nspotify_path = C:/Spotify\r\nspotify_launch_flags = --no-pings\r\nother = keep\r\n".write(to: config, atomically: true, encoding: .utf8)
+        let result = try Flags.apply(configURL: config, backupDir: dir.appendingPathComponent("backup"))
+        let text = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(result.flags.contains("--no-pings"))
+        XCTAssertTrue(result.flags.contains("--disable-crash-reporting"))
+        XCTAssertTrue(text.contains("other = keep"))
+        XCTAssertFalse(text.contains("--no-pings\r"))
+        XCTAssertTrue(Flags.restore(configURL: config, backupDir: dir.appendingPathComponent("backup")))
+        let restored = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(restored.contains("spotify_launch_flags = --no-pings"))
     }
 
     func testVersionCompare() {
