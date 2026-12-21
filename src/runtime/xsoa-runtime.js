@@ -975,8 +975,12 @@
       ab67616d00001e02: 2, // 300px
       ab67616d0000b273: 3 // 640px
     };
-    var IMAGE_RE = /^https?:\/\/([^/]+)\/image\/(ab67616d[0-9a-f]{8})(.*)$/;
-    var HOST_RE = /^(?:i\.scdn\.co|mosaic\.scdn\.co|image-cdn-[a-z0-9-]+\.spotifycdn\.com)$/i;
+    var IMAGE_RE = /^https?:\/\/([^/]+)\/image\/([0-9a-f]{16,})(.*)$/i;
+    var URI_IMAGE_RE = /^spotify:image:([0-9a-f]{16,})/i;
+    /* Tune attributes on any Spotify CDN image; only rewrite the cover-art
+       IDs whose size prefix is (ab67616d...) and whose host serves variants. */
+    var SPOTIFY_HOST_RE = /^(?:[a-z0-9-]+\.)*(?:scdn\.co|spotifycdn\.com)$/i;
+    var REWRITE_HOST_RE = /^(?:i\.scdn\.co|mosaic\.scdn\.co|image-cdn-[a-z0-9-]+\.spotifycdn\.com)$/i;
 
     function ensureDecodeAsync(img) {
       try {
@@ -987,6 +991,19 @@
       } catch (e) {}
     }
 
+    function isOffscreen(img) {
+      if (typeof img.getBoundingClientRect !== 'function') return false;
+      var root = document.documentElement || {};
+      var vh = window.innerHeight || root.clientHeight || 0;
+      var vw = window.innerWidth || root.clientWidth || 0;
+      if (!(vh > 0) && !(vw > 0)) return false;
+      var rect = img.getBoundingClientRect();
+      return (
+        (vh > 0 && (rect.bottom < 0 || rect.top > vh)) ||
+        (vw > 0 && (rect.right < 0 || rect.left > vw))
+      );
+    }
+
     function tuneAttributes(img, box) {
       ensureDecodeAsync(img);
       if (box > 160) return;
@@ -994,7 +1011,13 @@
         if (!img.hasAttribute('fetchpriority') && 'fetchPriority' in img) {
           img.fetchPriority = 'low';
         }
-        if (!img.hasAttribute('loading')) {
+        var loading = img.getAttribute('loading');
+        if (loading === null) {
+          img.loading = 'lazy';
+          stats.imagesLazy++;
+        } else if (loading !== 'lazy' && isOffscreen(img)) {
+          /* Spotify marks most thumbnails loading="eager"; only override
+             those that are currently outside the viewport. */
           img.loading = 'lazy';
           stats.imagesLazy++;
         }
@@ -1005,24 +1028,34 @@
       if (!img || !img.isConnected) return;
       if (img.srcset || (img.getAttribute && img.getAttribute('srcset'))) return;
       var src = img.currentSrc || img.src;
-      if (!src || src.indexOf('/image/ab67616d') === -1) return;
+      if (!src) return;
       var match = IMAGE_RE.exec(src);
-      if (!match || !HOST_RE.test(match[1])) return;
+      var fromUri = false;
+      if (!match) {
+        match = URI_IMAGE_RE.exec(src);
+        if (match) fromUri = true;
+      }
+      if (!match) return;
+      if (!fromUri && !SPOTIFY_HOST_RE.test(match[1])) return;
       var width = img.clientWidth || 0;
       var height = img.clientHeight || 0;
       var box = Math.max(width, height);
       if (box === 0) return;
       tuneAttributes(img, box);
       if (box > 320) return;
+      if (fromUri || !REWRITE_HOST_RE.test(match[1])) return;
+      var sizePrefix = match[2].slice(0, 16);
+      var currentRank = SIZE_RANK[sizePrefix];
+      if (!currentRank) return;
       var physical = box * (window.devicePixelRatio || 1);
       var wanted =
         physical <= 64 ? 'ab67616d00004851' : physical <= 320 ? 'ab67616d00001e02' : null;
       if (!wanted) return;
-      var currentRank = SIZE_RANK[match[2]];
       var wantedRank = SIZE_RANK[wanted];
-      if (!currentRank || !wantedRank || wantedRank >= currentRank) return;
+      if (!wantedRank || wantedRank >= currentRank) return;
       var idx = src.indexOf(match[2]);
-      var next = src.slice(0, idx) + wanted + src.slice(idx + match[2].length);
+      if (idx < 0) return;
+      var next = src.slice(0, idx) + wanted + src.slice(idx + sizePrefix.length);
       if (img.__xsoaPending === next || img.__xsoaDone === next) return;
       img.__xsoaPending = next;
       var preload = new Image();
