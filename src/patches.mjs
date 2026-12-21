@@ -19,7 +19,7 @@ export const PATCHES = [
   {
     id: 'runtime-shim',
     description:
-      'Inject the xSOA runtime (global rAF pacing with focus/battery smart pacing, console filter with dedupe, telemetry upload stub, hidden GC, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, observer-driven image downscale/loading hints, long-task + LoAF observers, live HUD) before Spotify boots',
+      'Inject the xSOA runtime (global rAF pacing with focus/battery smart pacing, console filter with dedupe, telemetry upload stub, hidden GC, away CSS animation pause, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, observer-driven image downscale/loading hints, long-task + LoAF observers, live HUD) before Spotify boots',
     risk: 'low',
     enabledByDefault: true,
     target: 'index.html',
@@ -61,12 +61,75 @@ window.addEventListener('load', function () {
     id: 'disable-ubi-observer',
     description: 'Stop the UBI highlight MutationObserver from rescanning the React tree on every DOM change',
     risk: 'medium',
-    enabledByDefault: false,
+    enabledByDefault: true,
     target: 'ubi-highlighting.js',
     transform(content) {
-      const pattern = /startObserver\(\)\{this\.observer\|\|\(this\.observer=new MutationObserver[\s\S]*?\)\}/;
+      const pattern = /startObserver\(\)\{[\s\S]*?\}stopObserver\(\)\{/;
       if (!pattern.test(content)) return null;
-      return { content: content.replace(pattern, 'startObserver(){}') };
+      return { content: content.replace(pattern, 'startObserver(){}stopObserver(){') };
+    },
+  },
+  {
+    id: 'disable-ubi-impression-polling',
+    description: 'Stop the UBI impression tracker from waking every second to scan visible elements',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from =
+        'ensurePolling(){this.pollForVisibleElements||(this.pollForVisibleElements=setInterval(()=>{if(0===this._targetToAbsoluteLocation.size){clearInterval(this.pollForVisibleElements),this.pollForVisibleElements=void 0;return}this.checkForElementMeetCriteria()},1e3))}';
+      if (!content.includes(from)) return null;
+      return { content: content.replace(from, 'ensurePolling(){}') };
+    },
+  },
+  {
+    id: 'focus-events-not-polling',
+    description: 'Replace the 500 ms document.hasFocus() polling loop with focus/blur/visibilitychange listeners',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from =
+        'class r{static listeners=[];static intervalId=null;static previousFocus=!1;static kPollTimeout=500;static reset(){r.listeners=[],r.previousFocus=!1,r.intervalId&&(clearInterval(r.intervalId),r.intervalId=null)}static maybeStartPolling(){null===r.intervalId&&(r.intervalId=setInterval(r.checkFocusState,r.kPollTimeout))}static maybeStopPolling(){r.intervalId&&0===r.listeners.length&&(clearInterval(r.intervalId),r.intervalId=null)}static addFocusListener(e){e.onFocusChanged(document.hasFocus()),r.listeners.push(e),r.maybeStartPolling()}static removeFocusListener(e){r.listeners=r.listeners.filter(t=>t!==e),r.maybeStopPolling()}static checkFocusState=()=>{let e=document.hasFocus();e!==r.previousFocus&&(r.previousFocus=e,r.listeners.forEach(t=>{t.onFocusChanged(e)}))}}class n{listeners;';
+      const to =
+        'class r{static listeners=[];static intervalId=null;static previousFocus=!1;static onFocusEvent=()=>r.checkFocusState();static stopEvents(){r.intervalId&&(r.intervalId=null,window.removeEventListener("focus",r.onFocusEvent),window.removeEventListener("blur",r.onFocusEvent),document.removeEventListener("visibilitychange",r.onFocusEvent))}static reset(){r.listeners=[],r.previousFocus=!1,r.stopEvents()}static maybeStartPolling(){null===r.intervalId&&(r.intervalId=1,r.previousFocus=document.hasFocus(),window.addEventListener("focus",r.onFocusEvent),window.addEventListener("blur",r.onFocusEvent),document.addEventListener("visibilitychange",r.onFocusEvent),r.checkFocusState())}static maybeStopPolling(){r.intervalId&&0===r.listeners.length&&r.stopEvents()}static addFocusListener(e){e.onFocusChanged(document.hasFocus()),r.listeners.push(e),r.maybeStartPolling()}static removeFocusListener(e){r.listeners=r.listeners.filter(t=>t!==e),r.maybeStopPolling()}static checkFocusState=()=>{let e=document.hasFocus();e!==r.previousFocus&&(r.previousFocus=e,r.listeners.forEach(t=>{t.onFocusChanged(e)}))}}class n{listeners;';
+      if (!content.includes(from)) return null;
+      return { content: content.replace(from, to) };
+    },
+  },
+  {
+    id: 'lottie-pause-offscreen',
+    description: 'Pause SVG Lottie animations while offscreen, hidden or unfocused and resume them when visible',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'lottie-animation.js',
+    transform(content) {
+      const from =
+        'if(!u.current)return()=>{};a.current?.destroy();let e=a.current=o().loadAnimation({...i,container:u.current,renderer:"svg"});return e.addEventListener("complete",r),()=>{e.removeEventListener("complete",r),e.destroy()}';
+      const to =
+        'if(!u.current)return()=>{};a.current?.destroy();let s=!1!==i.autoplay,e=a.current=o().loadAnimation({...i,autoplay:!1,container:u.current,renderer:"svg"}),v=!0,h=!1,p=!1;' +
+        'let f=()=>{if(!e)return;let t=s&&v&&!h&&!document.hidden&&document.hasFocus();if(t===p)return;p=t;try{t?e.play():e.pause()}catch(x){}};' +
+        'let m=()=>{h=!0,f(),r()};e.addEventListener("complete",m);' +
+        'let y=null;if(typeof IntersectionObserver=="function"){v=!1,y=new IntersectionObserver(t=>{let i=t[t.length-1];v=!!(i&&i.isIntersecting),f()},{threshold:0}),y.observe(u.current)}' +
+        'let g=()=>{f()};document.addEventListener("visibilitychange",g),window.addEventListener("focus",g),window.addEventListener("blur",g),f();' +
+        'return()=>{y&&y.disconnect(),document.removeEventListener("visibilitychange",g),window.removeEventListener("focus",g),window.removeEventListener("blur",g),e.removeEventListener("complete",m),e.destroy()}';
+      if (!content.includes(from)) return null;
+      return { content: content.replace(from, to) };
+    },
+  },
+  {
+    id: 'strip-telemetry-preconnects',
+    description: 'Drop the pixel.spotify.com / pixel-static.spotify.com preconnect hints from index.html',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'index.html',
+    transform(content) {
+      const pattern = /<link\b[^>]*href=["']https?:\/\/(?:pixel|pixel-static)\.spotify\.com\/?["'][^>]*>\s*/g;
+      if (!pattern.test(content)) return null;
+      pattern.lastIndex = 0;
+      const next = content.replace(pattern, '');
+      if (next === content) return null;
+      return { content: next };
     },
   },
   {
