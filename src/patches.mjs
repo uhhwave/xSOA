@@ -71,7 +71,7 @@ window.addEventListener('load', function () {
   },
   {
     id: 'disable-ubi-impression-polling',
-    description: 'Stop the UBI impression tracker from waking every second to scan visible elements',
+    description: 'Stop UBI impression tracking: no 1s visibility poll, no per-element IntersectionObserver or entity maps',
     risk: 'low',
     enabledByDefault: true,
     target: 'xpui-modules.js',
@@ -79,7 +79,15 @@ window.addEventListener('load', function () {
       const from =
         'ensurePolling(){this.pollForVisibleElements||(this.pollForVisibleElements=setInterval(()=>{if(0===this._targetToAbsoluteLocation.size){clearInterval(this.pollForVisibleElements),this.pollForVisibleElements=void 0;return}this.checkForElementMeetCriteria()},1e3))}';
       if (!content.includes(from)) return null;
-      return { content: content.replace(from, 'ensurePolling(){}') };
+      let next = content.replace(from, 'ensurePolling(){}');
+      /* Impression logging and segment timekeepers are already early-returned
+         in this build, so observing every card/row only builds maps, closures
+         and IntersectionObserver registrations that nobody consumes. Return a
+         no-op unsubscribe so React effects still clean up normally. */
+      const observePattern = /addToObservableEntities\(e\)\{[\s\S]*?\}flushAndRestartSegments\(\)\{/;
+      if (!observePattern.test(next)) return null;
+      next = next.replace(observePattern, 'addToObservableEntities(e){return()=>{}}flushAndRestartSegments(){');
+      return { content: next };
     },
   },
   {
@@ -130,6 +138,23 @@ window.addEventListener('load', function () {
       const next = content.replace(pattern, '');
       if (next === content) return null;
       return { content: next };
+    },
+  },
+  {
+    id: 'defer-route-prefetch',
+    description: 'Defer the 1 MB bundle of route-chunk prefetch hints until after load and idle',
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'xpui-snapshot.js',
+    transform(content) {
+      const from =
+        'n.O(0,[7207],()=>{[2457,3142,6725,9914,1242,4694,6530,6787,4406,1389,8299,4851,846,1498,1723].map(n.E)},5);';
+      if (!content.includes(from)) return null;
+      const to =
+        'n.O(0,[7207],()=>{var prefetch=function(){[2457,3142,6725,9914,1242,4694,6530,6787,4406,1389,8299,4851,846,1498,1723].map(n.E)};' +
+        'if(document.readyState==="complete"&&window.requestIdleCallback)requestIdleCallback(prefetch,{timeout:2500});' +
+        'else window.addEventListener("load",function(){if(window.requestIdleCallback)requestIdleCallback(prefetch,{timeout:2500});else setTimeout(prefetch,1200)},{once:true})},5);';
+      return { content: content.replace(from, to) };
     },
   },
   {
