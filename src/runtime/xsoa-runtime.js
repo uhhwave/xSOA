@@ -18,8 +18,8 @@
 
   if (window.__xsoaRuntime) return;
 
-  var VERSION = '1.5.0';
-  var CFG_VERSION = 4;
+  var VERSION = '1.6.0';
+  var CFG_VERSION = 5;
   var STORAGE_KEY = 'xsoa:config';
   var BLOCKED_KEY = 'xsoa:blocked-ext';
 
@@ -66,6 +66,8 @@
     blockTelemetry: true,
     /* drop transient JS garbage after Spotify has been hidden for a while */
     gcHidden: true,
+    /* pause CSS keyframe animations while Spotify is hidden or unfocused */
+    awayAnimations: true,
     /* swap 640px cover art for the right-sized CDN variant on thumbnails */
     imgDownscale: true
   };
@@ -898,6 +900,41 @@
   });
 
   /* ------------------------------------------------------------------ *
+   * 5b. Away-state CSS animation pause
+   *
+   * Spotify ships looping CSS keyframe animations (equalizer bars, badges,
+   * skeleton shimmers, progress pulses). While the window is hidden or
+   * unfocused they cost compositor frames for nothing. Pausing only
+   * animation-play-state resumes the exact animation position on return;
+   * one-shot transitions and JS-driven UI keep working.
+   * ------------------------------------------------------------------ */
+
+  var awayStateSetter = null;
+
+  install('awayAnimations', function () {
+    var root = document.documentElement;
+    if (!root) return;
+    var style = document.createElement('style');
+    style.id = 'xsoa-away-style';
+    style.textContent =
+      'html.xsoa-away *,html.xsoa-away *::before,html.xsoa-away *::after{animation-play-state:paused!important}';
+    (document.head || root).appendChild(style);
+
+    function applyAway() {
+      var away = !!document.hidden || !document.hasFocus();
+      var on = !!cfg.awayAnimations && away;
+      if (root.classList.contains('xsoa-away') !== on) root.classList.toggle('xsoa-away', on);
+    }
+
+    awayStateSetter = applyAway;
+    document.addEventListener('visibilitychange', applyAway);
+    window.addEventListener('focus', applyAway);
+    window.addEventListener('blur', applyAway);
+    window.addEventListener('pageshow', applyAway);
+    applyAway();
+  });
+
+  /* ------------------------------------------------------------------ *
    * 6. Long-task recording (also feeds `xsoa monitor`)
    * ------------------------------------------------------------------ */
 
@@ -1539,6 +1576,7 @@
       } else {
         cfg[name] = !!value;
       }
+      if (name === 'awayAnimations' && awayStateSetter) awayStateSetter();
       save();
       return true;
     },
@@ -1553,6 +1591,7 @@
         hidden: rafRuntime.hidden,
         onBattery: rafRuntime.onBattery,
         installed: rafRuntime.installed,
+        cssAnimationsPaused: !!(document.documentElement && document.documentElement.classList.contains('xsoa-away')),
         p95Ms: rafRuntime.p95()
       };
     },
