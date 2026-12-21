@@ -4,6 +4,19 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - Swift parity and CI repair
+
+- Fixed CI: Linux jobs pin `ubuntu-24.04` (setup-swift does not support 26.04),
+  and Windows uses Swift.org's official installer with discovered `SDKROOT`
+  instead of the broken winget `+Asserts` package.
+- Swift CLI now matches more Node commands: `prefs`, `gpu`, `trimmer`,
+  `doctor`; `status`, `apply` and `restore` include prefs, GPU preference and
+  trimmer state. Fixed CRLF INI parsing and Windows GPU registry key paths.
+- Updater now supports `update check|install|auto`: downloads the release
+  archive, verifies SHA-256, extracts it, swaps the binary, re-applies patches,
+  and rolls back if re-apply fails.
+- Local validation: `swift build` and all 7 XCTest cases pass on Windows.
+
 ## 2026-12-21 - Swift CLI foundation
 
 - Added `swift/` Swift package: portable CLI/orchestrator with a `Platform`

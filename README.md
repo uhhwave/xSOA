@@ -168,8 +168,9 @@ swift build -c release
 .build/release/xsoa status
 ```
 
-Commands currently implemented: `version`, `detect`, `status`, `apply`,
-`optimize <ids>`, `restore`, and `update`. Until Swift/Node parity is released,
+Commands currently implemented: `version`, `detect`, `status`, `doctor`,
+`apply`, `optimize <ids>`, `restore`, `prefs`, `gpu`, `trimmer`, and
+`update [check|install|auto]`. Until Swift/Node parity is released,
 the Node CLI remains authoritative for daily use.
 
 `update` reads the release manifest published by GitHub Actions and verifies
