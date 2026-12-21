@@ -1,0 +1,14 @@
+# Normalize text files to LF in the repository and in the working tree.
+* text=auto eol=lf
+
+*.js   text eol=lf
+*.mjs  text eol=lf
+*.rs   text eol=lf
+*.json text eol=lf
+*.md   text eol=lf
+
+# Generated Windows helper binaries stay untouched.
+*.exe  binary
+*.dll  binary
+*.ico  binary
+*.png  binary
