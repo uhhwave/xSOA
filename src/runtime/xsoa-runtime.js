@@ -1,5 +1,5 @@
 /*
- * xSOA runtime — a pre-boot performance layer for Spotify.
+ * xSOA runtime - pre-boot performance layer for Spotify's web UI.
  *
  * Loaded as the very first script in xpui/index.html, before Spotify's own
  * bundle, so it can intercept the APIs that Spotify, Spicetify and the
