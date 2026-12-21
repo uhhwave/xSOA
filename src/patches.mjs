@@ -19,7 +19,7 @@ export const PATCHES = [
   {
     id: 'runtime-shim',
     description:
-      'Inject the xSOA runtime (global rAF pacing, console filter, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, live HUD) before Spotify boots',
+      'Inject the xSOA runtime (global rAF pacing with focus/battery smart pacing, console filter with dedupe, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, image downscale/loading hints, long-task + LoAF observers, live HUD) before Spotify boots',
     risk: 'low',
     enabledByDefault: true,
     target: 'index.html',

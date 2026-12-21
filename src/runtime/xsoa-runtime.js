@@ -18,8 +18,8 @@
 
   if (window.__xsoaRuntime) return;
 
-  var VERSION = '1.3.0';
-  var CFG_VERSION = 2;
+  var VERSION = '1.4.0';
+  var CFG_VERSION = 3;
   var STORAGE_KEY = 'xsoa:config';
   var BLOCKED_KEY = 'xsoa:blocked-ext';
 
@@ -49,6 +49,10 @@
     /* cap page JS animation frames (0 = off); Spicy's own limiter is folded in
        when this is active so the two caps never double-throttle each other */
     rafCap: 60,
+    /* smart pacing: lower the frame cap while Spotify is unfocused or running
+       on battery (0 = off; only ever lowers rafCap, never raises it) */
+    rafCapUnfocused: 30,
+    rafCapBattery: 30,
     /* warm DNS/TLS for the CDNs Spicy and the Marketplace extensions use */
     preconnect: true,
     /* in-app performance pill (shadow DOM, invisible to page observers) */
@@ -97,19 +101,55 @@
         cfg.extensionFilter = false;
         migratedCfg = true;
       }
+      if (saved.v !== CFG_VERSION) migratedCfg = true;
     }
   } catch (e) {}
   cfg.spicyFps = clampFps(cfg.spicyFps);
   cfg.rafCap = clampRafCap(cfg.rafCap);
+  cfg.rafCapUnfocused = clampRafCap(cfg.rafCapUnfocused);
+  cfg.rafCapBattery = clampRafCap(cfg.rafCapBattery);
   cfg.v = CFG_VERSION;
+
+  var rafRuntime = {
+    installed: false,
+    baseCap: 60,
+    effectiveCap: 60,
+    focused: true,
+    hidden: false,
+    onBattery: false,
+    p95: function () {
+      return 0;
+    }
+  };
+
+  function computeEffectiveRafCap() {
+    var base = clampRafCap(cfg.rafCap);
+    var cap = base;
+    if (base > 0) {
+      if (!rafRuntime.focused) {
+        var unfocused = clampRafCap(cfg.rafCapUnfocused);
+        if (unfocused > 0 && unfocused < cap) cap = unfocused;
+      }
+      if (rafRuntime.onBattery) {
+        var battery = clampRafCap(cfg.rafCapBattery);
+        if (battery > 0 && battery < cap) cap = battery;
+      }
+    }
+    rafRuntime.baseCap = base;
+    rafRuntime.effectiveCap = cap;
+    return cap;
+  }
 
   var active = [];
   var failed = [];
   var stats = {
     suppressed: 0,
+    consoleThrottled: 0,
     roCoalesced: 0,
     scrollSkipped: 0,
     imagesDownscaled: 0,
+    imagesAsync: 0,
+    imagesLazy: 0,
     extensionsBlocked: 0,
     blockedHits: {},
     spicySettingsMerged: 0,
@@ -153,13 +193,40 @@
      user's Developer Mode setting. With that on, the virtualizer alone
      emits thousands of messages ("Visible window updated", "Remeasure pass
      started", ...). Each one is formatted, copied across the renderer /
-     browser IPC boundary and written to chrome_debug.log. */
-  var NOISE_PREFIX = /^%c\[spicy-lyrics\]|^\[(spicy[- ]?lyrics|lyrics virtualizer|animation frame)\]/i;
+     browser IPC boundary and written to chrome_debug.log. Marketplace and
+     Spicetify chatter uses similar prefixes. */
+  var NOISE_PREFIX =
+    /^(?:%c)?\[(?:spicy[- ]?lyrics|spicylyrics|lyrics virtualizer|animation frame|marketplace|spicetify(?: marketplace)?)\]/i;
+
+  /* Even without a known prefix, repeated identical messages can flood the
+     console. Keep the first burst of each distinct message per window and
+     drop the excess. */
+  var CONSOLE_WINDOW_MS = 5000;
+  var CONSOLE_BURST = 12;
+  var CONSOLE_MAX_KEYS = 200;
+  var consoleSeen = new Map();
 
   function isNoise(args) {
     var first = args[0];
     if (typeof first !== 'string') return false;
     return NOISE_PREFIX.test(first);
+  }
+
+  function throttleConsole(level, first) {
+    if (typeof first !== 'string') return false;
+    var now = Date.now();
+    var key = level + '\u0000' + first;
+    var entry = consoleSeen.get(key);
+    if (!entry || now - entry.start >= CONSOLE_WINDOW_MS) {
+      if (consoleSeen.size >= CONSOLE_MAX_KEYS) {
+        var oldest = consoleSeen.keys().next().value;
+        if (oldest !== undefined) consoleSeen.delete(oldest);
+      }
+      consoleSeen.set(key, { start: now, count: 1 });
+      return false;
+    }
+    entry.count++;
+    return entry.count > CONSOLE_BURST;
   }
 
   install('consoleFilter', function () {
@@ -168,11 +235,16 @@
       var original = console[level];
       if (typeof original !== 'function' || original.__xsoa) return;
       var wrapped = function () {
-        if (isNoise(arguments)) {
+        var args = arguments;
+        if (isNoise(args)) {
           stats.suppressed++;
           return;
         }
-        return original.apply(console, arguments);
+        if (throttleConsole(level, args[0])) {
+          stats.consoleThrottled++;
+          return;
+        }
+        return original.apply(console, args);
       };
       wrapped.__xsoa = true;
       console[level] = wrapped;
@@ -309,8 +381,10 @@
 
   install('rafCap', function () {
     if (typeof nativeRaf !== 'function' || typeof nativeCancelRaf !== 'function') return;
-    if (window.requestAnimationFrame.__xsoa) return;
+    if (window.__xsoaRafInstalled || window.requestAnimationFrame.__xsoa) return;
+
     var pending = new Map();
+    var spare = null;
     var running = null;
     var nextId = 1;
     var nativeId = 0;
@@ -318,28 +392,100 @@
     var frameMs = 0;
     var nextDue = null;
     var lastCap = -1;
+    var runningTs = 0;
+    var battery = null;
+
+    /* Last 120 flushed frame costs, used by the HUD p95 readout. */
+    var COST_RING = 120;
+    var costs = new Float32Array(COST_RING);
+    var costIdx = 0;
+    var costCount = 0;
+
+    function frameP95() {
+      if (!costCount) return 0;
+      var values = new Array(costCount);
+      for (var i = 0; i < costCount; i++) values[i] = costs[i];
+      values.sort(function (a, b) {
+        return a - b;
+      });
+      var idx = Math.min(costCount - 1, Math.floor(costCount * 0.95));
+      return Math.round(values[idx] * 100) / 100;
+    }
+
+    function refreshFocus() {
+      rafRuntime.hidden = !!document.hidden;
+      rafRuntime.focused = !rafRuntime.hidden && !!document.hasFocus();
+      computeEffectiveRafCap();
+    }
+
+    function refreshBattery() {
+      rafRuntime.onBattery = !!(battery && !battery.charging);
+      computeEffectiveRafCap();
+    }
+
+    refreshFocus();
+    try {
+      window.addEventListener('focus', refreshFocus);
+      window.addEventListener('blur', refreshFocus);
+      window.addEventListener('pageshow', refreshFocus);
+      document.addEventListener('visibilitychange', refreshFocus);
+      setTimeout(refreshFocus, 1500);
+    } catch (e) {}
+    try {
+      if (navigator && typeof navigator.getBattery === 'function') {
+        navigator.getBattery().then(
+          function (manager) {
+            battery = manager;
+            refreshBattery();
+            if (typeof manager.addEventListener === 'function') {
+              manager.addEventListener('chargingchange', refreshBattery);
+              manager.addEventListener('levelchange', refreshBattery);
+            }
+          },
+          function () {}
+        );
+      }
+    } catch (e) {}
 
     function schedule() {
       if (!nativeId) nativeId = nativeRaf(tick);
     }
 
+    function rethrowAsync(err) {
+      setTimeout(function () {
+        throw err;
+      }, 0);
+    }
+
+    /* Hoisted so flushing a frame does not allocate a closure every time. */
+    function runQueued(callback) {
+      stats.rafCallbacksRun++;
+      try {
+        callback(runningTs);
+      } catch (err) {
+        rethrowAsync(err);
+      }
+    }
+
     function flush(ts) {
       var batch = pending;
-      pending = new Map();
+      pending = spare || new Map();
+      spare = null;
       running = batch;
+      runningTs = ts;
+      var start = performance.now();
       /* Callbacks cancelled by an earlier callback in this same frame are
          removed from the map before forEach reaches them. */
-      batch.forEach(function (callback) {
-        stats.rafCallbacksRun++;
-        try {
-          callback(ts);
-        } catch (err) {
-          setTimeout(function () {
-            throw err;
-          }, 0);
-        }
-      });
+      batch.forEach(runQueued);
+      var cost = performance.now() - start;
+      if (cost >= 0) {
+        costs[costIdx] = cost;
+        costIdx = (costIdx + 1) % COST_RING;
+        if (costCount < COST_RING) costCount++;
+      }
       if (running === batch) running = null;
+      batch.clear();
+      spare = batch;
     }
 
     function tick(ts) {
@@ -351,7 +497,7 @@
       }
       lastNativeTs = ts;
 
-      var cap = clampRafCap(cfg.rafCap);
+      var cap = computeEffectiveRafCap();
       var shouldFlush = true;
       if (cap > 0) {
         var interval = 1000 / cap;
@@ -396,7 +542,13 @@
         nativeId = 0;
       }
     };
+    wrappedCancel.__xsoa = true;
 
+    rafRuntime.installed = true;
+    rafRuntime.p95 = frameP95;
+    window.__xsoaRafInstalled = true;
+    window.__xsoaRaf = wrappedRaf;
+    window.__xsoaCancelRaf = wrappedCancel;
     window.requestAnimationFrame = wrappedRaf;
     window.cancelAnimationFrame = wrappedCancel;
   });
@@ -792,11 +944,13 @@
   });
 
   /* ------------------------------------------------------------------ *
-   * 7. Cover-art downscale (opt-in)
+   * 7. Cover-art downscale + image decoding hints
    *
-   * Spotify requests 640x640 art for 40-64px thumbnails. The size is
-   * encoded in the image id prefix. A preloaded <img> avoids the blank
-   * frame you would otherwise see while the smaller file decodes.
+   * Spotify requests 640x640 art for 40-64px thumbnails, and 640px art
+   * again for 200px cards. The size is encoded in the image id prefix. A
+   * preloaded <img> avoids the blank frame you would otherwise see while
+   * the smaller file decodes. Small thumbnails also get decoding="async",
+   * loading="lazy" and low fetch priority so offscreen rows stay cheap.
    * ------------------------------------------------------------------ */
 
   install('imgDownscale', function () {
@@ -817,39 +971,77 @@
     }
 
     var SIZE_RANK = {
-      ab67616d00004851: 1,
-      ab67616d00001e02: 2,
-      ab67616d0000b273: 3
+      ab67616d00004851: 1, // 64px
+      ab67616d00001e02: 2, // 300px
+      ab67616d0000b273: 3 // 640px
     };
+    var IMAGE_RE = /^https?:\/\/([^/]+)\/image\/(ab67616d[0-9a-f]{8})(.*)$/;
+    var HOST_RE = /^(?:i\.scdn\.co|mosaic\.scdn\.co|image-cdn-[a-z0-9-]+\.spotifycdn\.com)$/i;
+
+    function ensureDecodeAsync(img) {
+      try {
+        if (!img.decoding || img.decoding === 'auto') {
+          img.decoding = 'async';
+          stats.imagesAsync++;
+        }
+      } catch (e) {}
+    }
+
+    function tuneAttributes(img, box) {
+      ensureDecodeAsync(img);
+      if (box > 160) return;
+      try {
+        if (!img.hasAttribute('fetchpriority') && 'fetchPriority' in img) {
+          img.fetchPriority = 'low';
+        }
+        if (!img.hasAttribute('loading')) {
+          img.loading = 'lazy';
+          stats.imagesLazy++;
+        }
+      } catch (e) {}
+    }
 
     function processImage(img) {
-      if (!img || !img.isConnected || img.__xsoaImg) return;
+      if (!img || !img.isConnected) return;
       if (img.srcset || (img.getAttribute && img.getAttribute('srcset'))) return;
       var src = img.currentSrc || img.src;
-      if (!src || src.indexOf('i.scdn.co/image/') === -1) return;
+      if (!src || src.indexOf('/image/ab67616d') === -1) return;
+      var match = IMAGE_RE.exec(src);
+      if (!match || !HOST_RE.test(match[1])) return;
       var width = img.clientWidth || 0;
       var height = img.clientHeight || 0;
       var box = Math.max(width, height);
-      if (box === 0 || box > 160) return;
+      if (box === 0) return;
+      tuneAttributes(img, box);
+      if (box > 320) return;
       var physical = box * (window.devicePixelRatio || 1);
-      var wanted = physical <= 64 ? 'ab67616d00004851' : 'ab67616d00001e02';
-      var match = /^(.*\/image\/)(ab67616d[0-9a-f]{8})(.*)$/.exec(src);
-      if (!match) return;
+      var wanted =
+        physical <= 64 ? 'ab67616d00004851' : physical <= 320 ? 'ab67616d00001e02' : null;
+      if (!wanted) return;
       var currentRank = SIZE_RANK[match[2]];
       var wantedRank = SIZE_RANK[wanted];
       if (!currentRank || !wantedRank || wantedRank >= currentRank) return;
-      var next = match[1] + wanted + match[3];
-      img.__xsoaImg = true;
+      var idx = src.indexOf(match[2]);
+      var next = src.slice(0, idx) + wanted + src.slice(idx + match[2].length);
+      if (img.__xsoaPending === next || img.__xsoaDone === next) return;
+      img.__xsoaPending = next;
       var preload = new Image();
       preload.onload = function () {
-        if (img.isConnected) img.src = next;
+        img.__xsoaPending = null;
+        if (!img.isConnected) return;
+        img.__xsoaDone = next;
+        img.src = next;
         stats.imagesDownscaled++;
+      };
+      preload.onerror = function () {
+        img.__xsoaPending = null;
       };
       preload.src = next;
     }
 
     function track(img) {
       if (img && img.tagName === 'IMG') {
+        ensureDecodeAsync(img);
         queue.push(img);
         schedule();
       }
@@ -873,6 +1065,18 @@
       setAttribute.call(this, name, value);
       if (name === 'src' && this.tagName === 'IMG') track(this);
     };
+
+    /* Catch images inserted via innerHTML / parser paths that bypass the
+       src setter. Only two one-off sweeps, so no persistent observer cost. */
+    function sweep() {
+      try {
+        var imgs = document.images;
+        for (var i = 0; i < imgs.length; i++) track(imgs[i]);
+      } catch (e) {}
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sweep, { once: true });
+    else sweep();
+    window.addEventListener('load', sweep, { once: true });
   });
 
   /* ------------------------------------------------------------------ *
@@ -904,24 +1108,34 @@
       '.v{color:#fff}' +
       '.u{opacity:.55;margin-left:-3px}' +
       '.sep{opacity:.25}' +
+      '.state{color:#7fb8ff;font-weight:700;letter-spacing:0}' +
+      '.state:empty{display:none}' +
       'b{font-weight:700}' +
       '</style>' +
       '<div class="pill">' +
       '<span class="dot"></span>' +
       '<span class="v" data-fps>--</span><span class="u">fps</span>' +
       '<span class="sep">·</span>' +
+      '<span class="v" data-p95>0</span><span class="u">ms p95</span>' +
+      '<span class="sep">·</span>' +
       '<span class="v" data-jank>0</span><span class="u">jank</span>' +
       '<span class="sep">·</span>' +
       '<span class="v" data-max>0</span><span class="u">ms</span>' +
       '<span class="sep">·</span>' +
+      '<span class="v" data-lt>0</span><span class="u">lt</span>' +
+      '<span class="sep">·</span>' +
       '<span class="v" data-heap>0</span><span class="u">MB</span>' +
+      '<span class="state" data-state></span>' +
       '</div>';
 
     var dot = shadow.querySelector('.dot');
     var fpsEl = shadow.querySelector('[data-fps]');
+    var p95El = shadow.querySelector('[data-p95]');
     var jankEl = shadow.querySelector('[data-jank]');
     var maxEl = shadow.querySelector('[data-max]');
+    var ltEl = shadow.querySelector('[data-lt]');
     var heapEl = shadow.querySelector('[data-heap]');
+    var stateEl = shadow.querySelector('[data-state]');
 
     var frames = 0;
     var fps = 0;
@@ -954,12 +1168,30 @@
       try {
         heap = Math.round((performance.memory && performance.memory.usedJSHeapSize) / 1048576) || 0;
       } catch (e) {}
+      var p95 = 0;
+      try {
+        p95 = rafRuntime.p95();
+      } catch (e) {}
 
       setText(fpsEl, String(fps));
+      setText(p95El, p95 < 10 ? p95.toFixed(1) : String(Math.round(p95)));
       setText(jankEl, String(recent.length));
       setText(maxEl, String(Math.round(max)));
+      setText(ltEl, String(stats.longTasks));
       setText(heapEl, String(heap));
-      var color = fps >= 55 ? '#1ed760' : fps >= 40 ? '#ffa42b' : '#f15e6c';
+
+      var smartActive = rafRuntime.baseCap > 0 && rafRuntime.effectiveCap < rafRuntime.baseCap;
+      var stateParts = [];
+      if (smartActive) {
+        if (rafRuntime.onBattery) stateParts.push('battery');
+        if (!rafRuntime.focused) stateParts.push('unfocused');
+      }
+      var state = stateParts.length ? stateParts.join('/') + ' ' + rafRuntime.effectiveCap + ' cap' : '';
+      setText(stateEl, state);
+
+      var color;
+      if (smartActive) color = '#4aa8ff';
+      else color = fps >= 55 ? '#1ed760' : fps >= 40 ? '#ffa42b' : '#f15e6c';
       if (dot.style.background !== color) dot.style.background = color;
       var opacity = now < flashUntil ? '1' : '0.4';
       if (host.style.opacity !== opacity) host.style.opacity = opacity;
@@ -1081,13 +1313,28 @@
       }
       if (typeof DEFAULTS[name] === 'number') {
         if (name === 'spicyFps') cfg[name] = clampFps(value);
-        else if (name === 'rafCap') cfg[name] = clampRafCap(value);
-        else cfg[name] = Number(value);
+        else if (name === 'rafCap' || name === 'rafCapUnfocused' || name === 'rafCapBattery') {
+          cfg[name] = clampRafCap(value);
+        } else cfg[name] = Number(value);
       } else {
         cfg[name] = !!value;
       }
       save();
       return true;
+    },
+    rafInfo: function () {
+      var effective = computeEffectiveRafCap();
+      return {
+        baseCap: clampRafCap(cfg.rafCap),
+        effectiveCap: effective,
+        unfocusedCap: clampRafCap(cfg.rafCapUnfocused),
+        batteryCap: clampRafCap(cfg.rafCapBattery),
+        focused: rafRuntime.focused,
+        hidden: rafRuntime.hidden,
+        onBattery: rafRuntime.onBattery,
+        installed: rafRuntime.installed,
+        p95Ms: rafRuntime.p95()
+      };
     },
     spicyInfo: function () {
       var raw = readSpicyRaw();
@@ -1096,7 +1343,8 @@
         var source = cfg.spicyTune ? spicyTunedJson(raw, false) : raw;
         effective = source ? JSON.parse(source) : null;
       } catch (e) {}
-      var globalCap = clampRafCap(cfg.rafCap);
+      var baseCap = clampRafCap(cfg.rafCap);
+      var globalCap = computeEffectiveRafCap();
       var limiterFps = effective && effective.animationFpsCapEnabled ? clampFps(effective.animationFpsCap) : null;
       /* Whichever limiter is tighter decides the paced frame rate. */
       var cap = limiterFps;
@@ -1107,6 +1355,8 @@
         effectiveFps: cap,
         limiterFps: limiterFps,
         globalRafCap: globalCap,
+        baseRafCap: baseCap,
+        smartPacing: globalCap !== baseCap,
         mergedReads: stats.spicySettingsMerged,
         raw: raw,
         effective: effective
@@ -1173,9 +1423,12 @@
         cfg: JSON.parse(JSON.stringify(cfg)),
         stats: {
           suppressedConsole: stats.suppressed,
+          consoleThrottled: stats.consoleThrottled,
           resizeEntriesCoalesced: stats.roCoalesced,
           scrollWritesSkipped: stats.scrollSkipped,
           imagesDownscaled: stats.imagesDownscaled,
+          imagesAsync: stats.imagesAsync,
+          imagesLazy: stats.imagesLazy,
           extensionsBlocked: stats.extensionsBlocked,
           blockedExtensions: blockedExt.slice(),
           blockedHits: stats.blockedHits,
@@ -1187,6 +1440,11 @@
           longTaskTotalMs: Math.round(stats.longTaskTotal),
           uptimeSec: Math.round((Date.now() - stats.startedAt) / 1000)
         },
+        raf: (function () {
+          var info = window.__xsoa.rafInfo();
+          info.p95Ms = Math.round(info.p95Ms * 100) / 100;
+          return info;
+        })(),
         heapMB: heap,
         nodes: document.getElementsByTagName('*').length,
         gpu: gpuName(),
