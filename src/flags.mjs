@@ -27,8 +27,11 @@ export const SAFE_FLAGS = [
   '--disable-logging',
   '--log-level=3',
   '--disk-cache-size=536870912',
-  // Lets the runtime call the isolate's GC once after Spotify is hidden.
   '--js-flags=--expose-gc',
+  // Chromium-level telemetry only: no domain reliability beacons and no
+  // hyperlink auditing pings. App updates and Spotify networking stay on.
+  '--disable-domain-reliability',
+  '--no-pings',
   // Lets `xsoa runtime`, `xsoa hud`, `xsoa monitor` and `xsoa profile` attach to
   // the user's real session instead of an isolated benchmark instance.
   '--remote-debugging-port=8088',
@@ -48,6 +51,8 @@ export const FLAG_REASONS = {
   '--log-level=3': 'only FATAL messages (the log was VERBOSE1)',
   '--disk-cache-size=536870912': '512 MB disk cache instead of the small default',
   '--js-flags=--expose-gc': 'lets the runtime run one GC pass once Spotify is hidden',
+  '--disable-domain-reliability': 'no Chromium domain-reliability telemetry beacons',
+  '--no-pings': 'no hyperlink auditing pings',
 };
 
 // Flags from earlier xSOA versions that we now consider harmful.
