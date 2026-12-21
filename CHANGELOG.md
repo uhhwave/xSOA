@@ -4,6 +4,28 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - bundle-only pass (hot path rewrite)
+
+A source-offset LoAF trace of a 23 s minimized boot identified the remaining
+non-mod main-thread costs inside `xpui-modules.js`. No runtime version change.
+
+- **`scrollbars-debounce-raf`** (medium, default on): OverlayScrollbars'
+  numeric-delay debounce now uses a single capped `requestAnimationFrame` while
+  unfocused and a 0 ms task while hidden, instead of timer-driven forced layout.
+  Focused behavior keeps the original delay.
+- **`react-query-away-batching`** (medium, default on): mutation notifications
+  are collected into 1 s batches while the window is hidden/unfocused and
+  flushed immediately on `focus` / `visibilitychange`. Ordering and batching
+  semantics are preserved; foreground behavior is unchanged.
+- **`coalesce-top-layer-mutations`** (medium, default on): both React Aria
+  document-wide `MutationObserver` callbacks (live announcer + top layer) now
+  coalesce records into one frame, or a 0 ms task when hidden, so added nodes
+  are walked once per frame instead of once per mutation burst.
+
+All default transforms match the backed-up originals and parse as valid JS.
+Live verification: runtime `1.7.0` with no failures, Spicetify 2.46.7 and mods
+loaded, UI ready, patched bundle served, extension filter still off.
+
 ## 2026-12-21 - runtime 1.7.0 (core strain pass)
 
 Idle CPU profiles of the running client showed two self-inflicted costs: the

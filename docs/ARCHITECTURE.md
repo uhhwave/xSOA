@@ -186,8 +186,12 @@ so no per-element IntersectionObserver/entity maps), event-driven focus
 tracking, Lottie offscreen pause, telemetry preconnect stripping, deferred
 route-chunk prefetch in `xpui-snapshot.js`, `disable-sentry` (early-returns from
 `xpui-modules.js` Sentry init so no error hooks or envelopes are created) and
-`popper-cache-scrollable` (1 s per-element cache of floating-ui `isScrollable()`).
-The `experimental` Popper-scale/no-animation patches are opt-in. `xsoa apply`
+`popper-cache-scrollable` (1 s per-element cache of floating-ui `isScrollable()`),
+frame-coalesced OverlayScrollbars updates, away-time React Query notification
+batching (1 s, flushed on focus) and frame-coalesced React Aria top-layer
+MutationObserver callbacks. The three new scheduling patches are medium risk
+but preserve ordering/cleanup semantics and were verified live. The
+`experimental` Popper-scale/no-animation patches are opt-in. `xsoa apply`
 runs every non-experimental patch; `xsoa optimize` without `--all` runs the
 default-on subset. Patches that no longer match a new Spotify bundle are skipped
 without failing `apply`.

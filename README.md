@@ -60,7 +60,11 @@ it is built to sit alongside Spicetify.
   animations paused offscreen/hidden/unfocused, Sentry init disabled, a 1 s
   floating-ui scrollable cache, telemetry preconnect hints stripped from
   `index.html`, and route-chunk prefetching deferred until after load/idle.
-  Riskier Popper-scale and no-animation patches stay experimental/off.
+  Also default-on: OverlayScrollbars updates are coalesced to a frame (or a
+  0 ms task while hidden), React Query mutation notifications are batched to
+  1 s while away and flushed on focus, and React Aria top-layer mutations are
+  coalesced into one DOM walk per frame. Riskier Popper-scale and no-animation
+  patches stay experimental/off.
 - **Memory trimmer** — a small Rust helper (`bin/xsoa-trimmer.exe`, built from
   `src/trimmer/main.rs` with `rustc`, no crates) that calls `EmptyWorkingSet`
   on Spotify processes after the app has been minimized, hidden, or unfocused
