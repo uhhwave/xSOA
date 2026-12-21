@@ -19,7 +19,7 @@ export const PATCHES = [
   {
     id: 'runtime-shim',
     description:
-      'Inject the xSOA runtime (global rAF pacing with focus/battery smart pacing, console filter with dedupe, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, image downscale/loading hints, long-task + LoAF observers, live HUD) before Spotify boots',
+      'Inject the xSOA runtime (global rAF pacing with focus/battery smart pacing, console filter with dedupe, telemetry upload stub, hidden GC, ResizeObserver coalescing, scroll no-ops, GPU hint, preconnect, safe CSS, observer-driven image downscale/loading hints, long-task + LoAF observers, live HUD) before Spotify boots',
     risk: 'low',
     enabledByDefault: true,
     target: 'index.html',
@@ -70,14 +70,30 @@ window.addEventListener('load', function () {
     },
   },
   {
+    id: 'disable-sentry',
+    description: "Stop Spotify's bundled Sentry SDK from initializing (no error hooks, breadcrumbs or upload envelopes)",
+    risk: 'low',
+    enabledByDefault: true,
+    target: 'xpui-modules.js',
+    transform(content) {
+      const from = 'tx=(e,t,i={},r,n)=>{try{let a;';
+      const to = 'tx=(e,t,i={},r,n)=>{return;try{let a;';
+      // Anchor on the Sentry DSN as well so a minifier rename can never make
+      // this edit land on an unrelated function.
+      if (!content.includes('de32132fc06e4b28965ecf25332c3a25') || !content.includes(from)) return null;
+      return { content: content.replace(from, to) };
+    },
+  },
+  {
     id: 'popper-cache-scrollable',
-    description: 'Cache Popper/floating-ui isScrollable() per element instead of calling getComputedStyle on every ancestor',
-    risk: 'experimental',
-    enabledByDefault: false,
+    description: 'Cache Popper/floating-ui isScrollable() per element for 1s instead of calling getComputedStyle on every ancestor for every probe',
+    risk: 'low',
+    enabledByDefault: true,
     target: 'xpui-modules.js',
     transform(content) {
       const from = 'function I(e){var t=S(e),i=t.overflow,r=t.overflowX,n=t.overflowY;return/auto|scroll|overlay|hidden/.test(i+n+r)}';
-      const to = 'function I(e){if("__xsoaScrollable"in e)return e.__xsoaScrollable;var t=S(e),i=t.overflow,r=t.overflowX,n=t.overflowY;return e.__xsoaScrollable=/auto|scroll|overlay|hidden/.test(i+n+r)}';
+      const to =
+        'function I(e){var t=Date.now(),c=e.__xsoaSc;if(c&&t-c.t<1000)return c.v;var s=S(e),i=s.overflow,r=s.overflowX,n=s.overflowY,v=/auto|scroll|overlay|hidden/.test(i+n+r);try{e.__xsoaSc={t:t,v:v}}catch(x){}return v}';
       if (!content.includes(from)) return null;
       return { content: content.replace(from, to) };
     },
