@@ -4,6 +4,20 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - Linux packages and installers
+
+- Linux releases now ship `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and a portable
+  tarball. All bundle the Swift runtime libraries and install a wrapper that
+  sets `LD_LIBRARY_PATH`; the tarball installs root-free under `~/.local`.
+- Added `install.sh` (distro detection, checksum verification, package install
+  or tarball fallback) and `install.ps1` (Windows ZIP install, checksum, user
+  PATH registration).
+- Release manifest now lists `linux-x86_64`, `linux-deb-x86_64`,
+  `linux-rpm-x86_64`, `linux-arch-x86_64`, `windows-x86_64`; `SHA256SUMS`
+  covers every artifact.
+- Package maintainer is `wave <wave@wavee.ovh>`; packager is CI
+  `xSOA CI <xsoa@wavee.ovh>`.
+
 ## 2026-12-21 - 0.3.1 version fix
 
 The v0.3.0 Swift-only release shipped with the embedded version string still

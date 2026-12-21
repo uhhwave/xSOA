@@ -1,6 +1,6 @@
 # xSOA
 
-xSOA is a performance layer for the Spotify desktop app on Windows. It hooks in
+xSOA is a performance layer for the Spotify desktop app on Windows and Linux. It hooks in
 before Spotify's web UI boots, cuts wasted work inside the client, and
 reclaims memory once you're done looking at it.
 
@@ -9,6 +9,24 @@ modify Spotify's native binaries or any Spicetify/Marketplace mod files, and
 it is built to sit alongside Spicetify.
 
 > Unofficial project. Not affiliated with Spotify AB or Spicetify.
+
+## Install
+
+One-line installer (picks `.deb`, `.rpm`, Arch `.pkg.tar.zst`, or a root-free
+tarball from the latest release, and verifies SHA-256):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/uhhwave/xSOA/main/install.sh | bash
+```
+
+```powershell
+irm https://raw.githubusercontent.com/uhhwave/xSOA/main/install.ps1 | iex
+```
+
+Releases include `manifest.json`, `SHA256SUMS`, `xsoa_*.deb`, `xsoa-*.rpm`,
+`xsoa-*.pkg.tar.zst`, `xsoa-linux-x86_64.tar.gz` and `xsoa-windows-x86_64.zip`.
+The Linux packages bundle the Swift runtime libraries and install a wrapper at
+`/usr/bin/xsoa`; the tarball installs under `~/.local` without root.
 
 ## What it does
 
@@ -77,9 +95,9 @@ it is built to sit alongside Spicetify.
 
 ## Requirements
 
-- Windows 10/11 (x64)
-- Swift 6.2+ toolchain (only needed to build from source; release archives bundle runtime DLLs)
-- Spotify desktop for Windows (CEF/Chromium-based)
+- Windows 10/11 (x64) or Linux x86_64 (deb/rpm/Arch)
+- Swift 6.2+ toolchain (only needed to build from source; packages bundle the runtime)
+- Spotify desktop for Windows/Linux (CEF/Chromium-based)
 - Spicetify + Marketplace mods are optional and supported
 - `rustc` on `PATH` to rebuild the trimmer binary when needed
 

@@ -28,14 +28,15 @@ jobs:
         shell: bash
         run: swift build -c release
 
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y rpm zstd
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         shell: bash
-        run: |
-          mkdir -p dist
-          cp swift/.build/release/xsoa dist/
-          tar -czf "xsoa-${{ matrix.key }}.tar.gz" -C dist xsoa
-          sha256sum "xsoa-${{ matrix.key }}.tar.gz" > "xsoa-${{ matrix.key }}.sha256"
+        run: bash scripts/package-linux.sh "${GITHUB_REF_NAME}" swift/.build/release dist
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -47,17 +48,12 @@ jobs:
           Get-ChildItem (Join-Path $root 'Runtimes') -Recurse -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
           Get-ChildItem (Join-Path $root 'Toolchains') -Recurse -Filter 'swift*.dll' -ErrorAction SilentlyContinue | Select-Object -First 12 | Copy-Item -Destination dist\
           Compress-Archive -Path dist\* -DestinationPath "xsoa-${{ matrix.key }}.zip" -Force
-          $hash = (Get-FileHash "xsoa-${{ matrix.key }}.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  xsoa-${{ matrix.key }}.zip" | Out-File -Encoding utf8 "xsoa-${{ matrix.key }}.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
           name: xsoa-${{ matrix.key }}
-          path: |
-            xsoa-${{ matrix.key }}.tar.gz
-            xsoa-${{ matrix.key }}.zip
-            xsoa-${{ matrix.key }}.sha256
-          if-no-files-found: ignore
+          path: dist/*
+          if-no-files-found: error
 
   release:
     name: Create release
@@ -73,12 +69,17 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          L=$(find artifacts -name 'xsoa-linux-x86_64.tar.gz' | head -n1)
-          W=$(find artifacts -name 'xsoa-windows-x86_64.zip' | head -n1)
+          TAR=$(find artifacts -name 'xsoa-linux-x86_64.tar.gz' | head -n1)
+          DEB=$(find artifacts -name 'xsoa_*.deb' | head -n1)
+          RPM=$(find artifacts -name 'xsoa-*.rpm' | head -n1)
+          ARCH=$(find artifacts -name 'xsoa-*.pkg.tar.zst' | head -n1)
+          ZIP=$(find artifacts -name 'xsoa-windows-x86_64.zip' | head -n1)
           swift build -c release --package-path swift
           swift/.build/release/xsoa-manifest "$VERSION" manifest.json \
-            "linux-x86_64=$L" "windows-x86_64=$W"
-          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 | xargs -0 sha256sum > SHA256SUMS
+            "linux-x86_64=$TAR" "linux-deb-x86_64=$DEB" \
+            "linux-rpm-x86_64=$RPM" "linux-arch-x86_64=$ARCH" \
+            "windows-x86_64=$ZIP"
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \) -print0 | xargs -0 sha256sum > SHA256SUMS
           cat manifest.json
       - name: Publish GitHub Release
         env:
@@ -89,4 +90,4 @@ jobs:
             --title "xSOA ${GITHUB_REF_NAME#v}" \
             --generate-notes \
             manifest.json SHA256SUMS \
-            $(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \))
+            $(find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \))
