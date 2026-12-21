@@ -27,6 +27,8 @@ export const SAFE_FLAGS = [
   '--disable-logging',
   '--log-level=3',
   '--disk-cache-size=536870912',
+  // Lets the runtime call the isolate's GC once after Spotify is hidden.
+  '--js-flags=--expose-gc',
   // Lets `xsoa runtime`, `xsoa hud`, `xsoa monitor` and `xsoa profile` attach to
   // the user's real session instead of an isolated benchmark instance.
   '--remote-debugging-port=8088',
@@ -45,6 +47,7 @@ export const FLAG_REASONS = {
   '--disable-logging': 'stop chrome_debug.log from growing at megabytes per minute',
   '--log-level=3': 'only FATAL messages (the log was VERBOSE1)',
   '--disk-cache-size=536870912': '512 MB disk cache instead of the small default',
+  '--js-flags=--expose-gc': 'lets the runtime run one GC pass once Spotify is hidden',
 };
 
 // Flags from earlier xSOA versions that we now consider harmful.

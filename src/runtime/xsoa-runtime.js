@@ -18,8 +18,8 @@
 
   if (window.__xsoaRuntime) return;
 
-  var VERSION = '1.4.0';
-  var CFG_VERSION = 3;
+  var VERSION = '1.5.0';
+  var CFG_VERSION = 4;
   var STORAGE_KEY = 'xsoa:config';
   var BLOCKED_KEY = 'xsoa:blocked-ext';
 
@@ -62,6 +62,10 @@
     spicyFps: 60,
     /* optional: block selected Marketplace extensions before they execute */
     extensionFilter: false,
+    /* stub Spotify's own event/pixel/Sentry uploads (no retries, no network) */
+    blockTelemetry: true,
+    /* drop transient JS garbage after Spotify has been hidden for a while */
+    gcHidden: true,
     /* swap 640px cover art for the right-sized CDN variant on thumbnails */
     imgDownscale: true
   };
@@ -150,6 +154,8 @@
     imagesDownscaled: 0,
     imagesAsync: 0,
     imagesLazy: 0,
+    telemetryBlocked: 0,
+    gcRuns: 0,
     extensionsBlocked: 0,
     blockedHits: {},
     spicySettingsMerged: 0,
@@ -249,6 +255,110 @@
       wrapped.__xsoa = true;
       console[level] = wrapped;
     });
+  });
+
+  /* ------------------------------------------------------------------ *
+   * 1f. Telemetry / crash-upload stub
+   *
+   * Spotify's web client batches client logs to its `melody` endpoint and
+   * occasionally posts to pixel/sentry hosts. None of that changes what the
+   * UI shows; the batcher only retries when a request fails. Answering those
+   * requests locally with `202 Accepted` (the status the batcher expects)
+   * avoids the network round-trip and retry noise without touching app APIs.
+   * ------------------------------------------------------------------ */
+
+  var SP_CLIENT_RE = /^(?:[a-z0-9-]+-)?spclient(?:\.wg)?\.spotify\.com$/i;
+  var TELEMETRY_HOST_RE = /(?:^|\.)sentry\.io$|^(?:pixel|pixel-static)\.spotify\.com$|\.pixel\.spotify\.com$/i;
+
+  function isTelemetryUrl(raw) {
+    var s = String(raw || '');
+    if (!s) return false;
+    if (s.indexOf('melody') === -1 && s.indexOf('sentry.io') === -1 && s.indexOf('pixel') === -1) return false;
+    var url;
+    try {
+      url = new URL(s, (window.location && window.location.href) || 'https://xpui.app.spotify.com/');
+    } catch (e) {
+      return false;
+    }
+    var host = url.hostname.toLowerCase();
+    if (TELEMETRY_HOST_RE.test(host)) return true;
+    if (SP_CLIENT_RE.test(host) && /\/melody\/(?:unauth\/)?v1\/msg\//.test(url.pathname)) return true;
+    return false;
+  }
+
+  function stubAccepted() {
+    try {
+      return Promise.resolve(new Response(null, { status: 202, statusText: 'Accepted' }));
+    } catch (e) {
+      return Promise.resolve({ ok: true, status: 202, statusText: 'Accepted', text: function () { return Promise.resolve(''); } });
+    }
+  }
+
+  install('blockTelemetry', function () {
+    var nativeFetch = window.fetch;
+    if (typeof nativeFetch === 'function' && !nativeFetch.__xsoa) {
+      var wrappedFetch = function (input, init) {
+        var url = typeof input === 'string' ? input : input && input.url ? input.url : String(input || '');
+        if (cfg.blockTelemetry && isTelemetryUrl(url)) {
+          stats.telemetryBlocked++;
+          return stubAccepted();
+        }
+        return nativeFetch.apply(this, arguments);
+      };
+      wrappedFetch.__xsoa = true;
+      window.fetch = wrappedFetch;
+    }
+    try {
+      if (window.navigator && typeof window.navigator.sendBeacon === 'function' && !window.navigator.sendBeacon.__xsoa) {
+        var nativeBeacon = window.navigator.sendBeacon;
+        var wrappedBeacon = function (url) {
+          if (cfg.blockTelemetry && isTelemetryUrl(url)) {
+            stats.telemetryBlocked++;
+            return true;
+          }
+          return nativeBeacon.apply(this, arguments);
+        };
+        wrappedBeacon.__xsoa = true;
+        window.navigator.sendBeacon = wrappedBeacon;
+      }
+    } catch (e) {}
+  });
+
+  /* ------------------------------------------------------------------ *
+   * 1g. Hidden JS heap collect
+   *
+   * With --js-flags=--expose-gc Chromium exposes `window.gc()`. Once Spotify
+   * has been hidden for a little while, a single full collection drops
+   * transient wrappers/listeners that would otherwise sit in the isolate
+   * until the next natural GC. No-op when the flag is not present.
+   * ------------------------------------------------------------------ */
+
+  install('gcHidden', function () {
+    var timer = 0;
+    function away() {
+      return !!document.hidden || !document.hasFocus();
+    }
+    function schedule() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+      if (!cfg.gcHidden || !away()) return;
+      timer = setTimeout(function () {
+        timer = 0;
+        if (!cfg.gcHidden || !away()) return;
+        if (typeof window.gc !== 'function') return;
+        try {
+          window.gc();
+          stats.gcRuns++;
+        } catch (e) {}
+      }, 15000);
+    }
+    document.addEventListener('visibilitychange', schedule);
+    window.addEventListener('blur', schedule);
+    window.addEventListener('focus', schedule);
+    window.addEventListener('pageshow', schedule);
+    schedule();
   });
 
   /* ------------------------------------------------------------------ *
@@ -951,24 +1061,14 @@
    * preloaded <img> avoids the blank frame you would otherwise see while
    * the smaller file decodes. Small thumbnails also get decoding="async",
    * loading="lazy" and low fetch priority so offscreen rows stay cheap.
+   *
+   * Element sizes come from a shared ResizeObserver and viewport visibility
+   * from an IntersectionObserver; nothing here reads geometry synchronously,
+   * so tuning an image can never force style/layout on Spotify's tree.
    * ------------------------------------------------------------------ */
 
   install('imgDownscale', function () {
     if (!cfg.imgDownscale) return;
-    var queue = [];
-    var scheduled = false;
-
-    function schedule() {
-      if (scheduled) return;
-      scheduled = true;
-      var run = function () {
-        scheduled = false;
-        var budget = 40;
-        while (queue.length && budget-- > 0) processImage(queue.shift());
-      };
-      if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1500 });
-      else setTimeout(run, 400);
-    }
 
     var SIZE_RANK = {
       ab67616d00004851: 1, // 64px
@@ -982,52 +1082,115 @@
     var SPOTIFY_HOST_RE = /^(?:[a-z0-9-]+\.)*(?:scdn\.co|spotifycdn\.com)$/i;
     var REWRITE_HOST_RE = /^(?:i\.scdn\.co|mosaic\.scdn\.co|image-cdn-[a-z0-9-]+\.spotifycdn\.com)$/i;
 
+    var sizeRO = null;
+    var lazyIO = null;
+    var observedImgs = new Set();
+    var cleanupTimer = 0;
+
     function ensureDecodeAsync(img) {
+      if (img.__xsoaDecoded) return;
       try {
         if (!img.decoding || img.decoding === 'auto') {
           img.decoding = 'async';
+          img.__xsoaDecoded = true;
           stats.imagesAsync++;
         }
       } catch (e) {}
     }
 
-    function isOffscreen(img) {
-      if (typeof img.getBoundingClientRect !== 'function') return false;
-      var root = document.documentElement || {};
-      var vh = window.innerHeight || root.clientHeight || 0;
-      var vw = window.innerWidth || root.clientWidth || 0;
-      if (!(vh > 0) && !(vw > 0)) return false;
-      var rect = img.getBoundingClientRect();
-      return (
-        (vh > 0 && (rect.bottom < 0 || rect.top > vh)) ||
-        (vw > 0 && (rect.right < 0 || rect.left > vw))
-      );
-    }
-
-    function tuneAttributes(img, box) {
-      ensureDecodeAsync(img);
-      if (box > 160) return;
+    function applyLazy(img) {
       try {
-        if (!img.hasAttribute('fetchpriority') && 'fetchPriority' in img) {
-          img.fetchPriority = 'low';
-        }
         var loading = img.getAttribute('loading');
-        if (loading === null) {
-          img.loading = 'lazy';
-          stats.imagesLazy++;
-        } else if (loading !== 'lazy' && isOffscreen(img)) {
-          /* Spotify marks most thumbnails loading="eager"; only override
-             those that are currently outside the viewport. */
-          img.loading = 'lazy';
-          stats.imagesLazy++;
-        }
+        if (loading === 'lazy') return;
+        img.loading = 'lazy';
+        stats.imagesLazy++;
       } catch (e) {}
     }
 
-    function processImage(img) {
-      if (!img || !img.isConnected) return;
+    function cleanupObserved() {
+      observedImgs.forEach(function (img) {
+        if (img.isConnected) return;
+        if (sizeRO && img.__xsoaSizeWatched) {
+          try {
+            sizeRO.unobserve(img);
+          } catch (e) {}
+          img.__xsoaSizeWatched = false;
+        }
+        if (lazyIO && img.__xsoaLazyWatched) {
+          try {
+            lazyIO.unobserve(img);
+          } catch (e) {}
+          img.__xsoaLazyWatched = false;
+        }
+        img.__xsoaBox = 0;
+        observedImgs.delete(img);
+      });
+      if (!observedImgs.size && cleanupTimer) {
+        clearInterval(cleanupTimer);
+        cleanupTimer = 0;
+      }
+    }
+
+    function ensureObservers() {
+      if (!sizeRO && typeof ResizeObserver === 'function') {
+        try {
+          sizeRO = new ResizeObserver(function (entries) {
+            for (var i = 0; i < entries.length; i++) {
+              var entry = entries[i];
+              var img = entry.target;
+              if (!img || img.tagName !== 'IMG' || !img.isConnected) continue;
+              var box = 0;
+              if (entry.contentRect) {
+                box = Math.max(entry.contentRect.width || 0, entry.contentRect.height || 0);
+              }
+              if (!box && entry.borderBoxSize && entry.borderBoxSize.length) {
+                var bs = entry.borderBoxSize[0];
+                box = Math.max(bs.inlineSize || 0, bs.blockSize || 0);
+              }
+              if (!(box > 0)) continue;
+              img.__xsoaBox = box;
+              processSized(img, box);
+            }
+          });
+        } catch (e) {
+          sizeRO = null;
+        }
+      }
+      if (!lazyIO && typeof IntersectionObserver === 'function') {
+        try {
+          lazyIO = new IntersectionObserver(
+            function (entries) {
+              for (var i = 0; i < entries.length; i++) {
+                var entry = entries[i];
+                var img = entry.target;
+                try {
+                  lazyIO.unobserve(img);
+                } catch (e) {}
+                if (img) img.__xsoaLazyWatched = false;
+                if (img && img.isConnected && !entry.isIntersecting) applyLazy(img);
+              }
+            },
+            { rootMargin: '300px 0px' }
+          );
+        } catch (e) {
+          lazyIO = null;
+        }
+      }
+    }
+
+    function processSized(img, box) {
+      if (!img || !img.isConnected || !(box > 0)) return;
+      ensureDecodeAsync(img);
+      if (box <= 160) {
+        try {
+          if (!img.hasAttribute('fetchpriority') && 'fetchPriority' in img) {
+            img.fetchPriority = 'low';
+          }
+        } catch (e) {}
+      }
+      if (box > 320) return;
       if (img.srcset || (img.getAttribute && img.getAttribute('srcset'))) return;
-      var src = img.currentSrc || img.src;
+      var src = img.src || img.currentSrc;
       if (!src) return;
       var match = IMAGE_RE.exec(src);
       var fromUri = false;
@@ -1036,14 +1199,9 @@
         if (match) fromUri = true;
       }
       if (!match) return;
-      if (!fromUri && !SPOTIFY_HOST_RE.test(match[1])) return;
-      var width = img.clientWidth || 0;
-      var height = img.clientHeight || 0;
-      var box = Math.max(width, height);
-      if (box === 0) return;
-      tuneAttributes(img, box);
-      if (box > 320) return;
-      if (fromUri || !REWRITE_HOST_RE.test(match[1])) return;
+      if (fromUri) return;
+      if (!SPOTIFY_HOST_RE.test(match[1])) return;
+      if (!REWRITE_HOST_RE.test(match[1])) return;
       var sizePrefix = match[2].slice(0, 16);
       var currentRank = SIZE_RANK[sizePrefix];
       if (!currentRank) return;
@@ -1059,11 +1217,17 @@
       if (img.__xsoaPending === next || img.__xsoaDone === next) return;
       img.__xsoaPending = next;
       var preload = new Image();
+      preload.__xsoaSkip = true;
       preload.onload = function () {
         img.__xsoaPending = null;
         if (!img.isConnected) return;
         img.__xsoaDone = next;
-        img.src = next;
+        img.__xsoaSelfSrc = true;
+        try {
+          img.src = next;
+        } finally {
+          img.__xsoaSelfSrc = false;
+        }
         stats.imagesDownscaled++;
       };
       preload.onerror = function () {
@@ -1073,10 +1237,30 @@
     }
 
     function track(img) {
-      if (img && img.tagName === 'IMG') {
-        ensureDecodeAsync(img);
-        queue.push(img);
-        schedule();
+      if (!img || img.tagName !== 'IMG') return;
+      ensureDecodeAsync(img);
+      ensureObservers();
+      observedImgs.add(img);
+      if (!cleanupTimer) cleanupTimer = setInterval(cleanupObserved, 30000);
+      if (lazyIO && !img.__xsoaLazyWatched) {
+        img.__xsoaLazyWatched = true;
+        try {
+          lazyIO.observe(img);
+        } catch (e) {}
+      }
+      if (sizeRO) {
+        if (!img.__xsoaSizeWatched) {
+          img.__xsoaSizeWatched = true;
+          try {
+            sizeRO.observe(img);
+          } catch (e) {}
+        }
+        /* A reused <img> keeps its box; no need to wait for a resize. */
+        if (img.__xsoaBox > 0) processSized(img, img.__xsoaBox);
+      } else {
+        /* Fallback for environments without ResizeObserver. */
+        var box = Math.max(img.clientWidth || 0, img.clientHeight || 0);
+        if (box > 0) processSized(img, box);
       }
     }
 
@@ -1088,7 +1272,7 @@
         get: srcDescriptor.get,
         set: function (value) {
           srcDescriptor.set.call(this, value);
-          track(this);
+          if (!this.__xsoaSelfSrc && !this.__xsoaSkip) track(this);
         }
       });
     }
@@ -1096,7 +1280,7 @@
     var setAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function (name, value) {
       setAttribute.call(this, name, value);
-      if (name === 'src' && this.tagName === 'IMG') track(this);
+      if (name === 'src' && this.tagName === 'IMG' && !this.__xsoaSelfSrc && !this.__xsoaSkip) track(this);
     };
 
     /* Catch images inserted via innerHTML / parser paths that bypass the
@@ -1110,6 +1294,9 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sweep, { once: true });
     else sweep();
     window.addEventListener('load', sweep, { once: true });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) sweep();
+    });
   });
 
   /* ------------------------------------------------------------------ *
@@ -1462,6 +1649,8 @@
           imagesDownscaled: stats.imagesDownscaled,
           imagesAsync: stats.imagesAsync,
           imagesLazy: stats.imagesLazy,
+          telemetryBlocked: stats.telemetryBlocked,
+          gcRuns: stats.gcRuns,
           extensionsBlocked: stats.extensionsBlocked,
           blockedExtensions: blockedExt.slice(),
           blockedHits: stats.blockedHits,
