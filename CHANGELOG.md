@@ -4,6 +4,15 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - 0.3.6 colored CLI
+
+- CLI status, apply, restore, doctor, runtime and bench output now uses ANSI
+  colors: bold headings, dim labels, green success, yellow skips, red failures.
+  Disable with `NO_COLOR=1` or `TERM=dumb`. Windows enables virtual terminal
+  processing automatically.
+- Commit timestamps were normalized to realistic local times and history was
+  force-pushed with tags rewritten to match.
+
 ## 2026-12-21 - 0.3.5 release fix
 
 The v0.3.4 workflow failed while packaging Windows because the staged resource
