@@ -4,6 +4,20 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - Swift-only CLI
+
+- Removed the Node.js CLI implementation (`src/*.mjs`) and package.json. The
+  Swift CLI in `swift/` is now the only orchestration layer; `xsoa` / `xsoa.cmd`
+  launchers build and run it from the repository root.
+- The only remaining JavaScript is `src/runtime/xsoa-runtime.js`, which must be
+  injected into Spotify's renderer. The Rust trimmer stays as-is.
+- Swift CLI adds CDP-backed `runtime`, `runtime set|raf`, `hud`, `mods
+  [list|block|unblock|filter]`, and `spicy [on|off]`. CDP uses a tiny PowerShell
+  helper on Windows (Foundation's WebSocket client fails against DevTools) and
+  a standard-library Python helper elsewhere.
+- Release manifest generation moved to `xsoa-manifest` in Swift; the release
+  workflow no longer needs Node.js. Node-based CI checks and scripts removed.
+
 ## 2026-12-21 - Swift parity and CI repair
 
 - Fixed CI: Linux jobs pin `ubuntu-24.04` (setup-swift does not support 26.04),

@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "xsoa", targets: ["xsoa"]),
+        .executable(name: "xsoa-manifest", targets: ["xsoa-manifest"]),
         .library(name: "XSOACore", targets: ["XSOACore"]),
     ],
     targets: [
@@ -19,6 +20,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "xsoa",
+            dependencies: ["XSOACore"]
+        ),
+        .executableTarget(
+            name: "xsoa-manifest",
             dependencies: ["XSOACore"]
         ),
         .testTarget(

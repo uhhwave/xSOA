@@ -65,9 +65,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+      - uses: ./.github/actions/setup-swift
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -77,7 +75,8 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           L=$(find artifacts -name 'xsoa-linux-x86_64.tar.gz' | head -n1)
           W=$(find artifacts -name 'xsoa-windows-x86_64.zip' | head -n1)
-          node scripts/make-manifest.mjs "$VERSION" manifest.json \
+          swift build -c release --package-path swift
+          swift/.build/release/xsoa-manifest "$VERSION" manifest.json \
             "linux-x86_64=$L" "windows-x86_64=$W"
           find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 | xargs -0 sha256sum > SHA256SUMS
           cat manifest.json

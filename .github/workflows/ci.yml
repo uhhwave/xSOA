@@ -10,20 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  node:
-    name: Node checks
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Syntax checks
-        run: |
-          for f in src/*.mjs src/runtime/*.js scripts/*.mjs; do node --check "$f"; done
-      - name: Patch transform fixtures
-        run: node scripts/check-patches.mjs
-
   swift-linux:
     name: Swift (Linux)
     runs-on: ubuntu-24.04

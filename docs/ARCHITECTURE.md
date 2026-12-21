@@ -15,11 +15,10 @@ Spotify's own telemetry uploads locally.
 
 ```
                  ┌──────────────────────────── xSOA repo ───────────────────────────┐
-                 │ src/cli.mjs  → commands: apply, status, runtime, trimmer, …      │
-                 │ src/apply.mjs → orchestrates independent, reversible steps       │
-                 │ src/patches.mjs → index.html runtime <script> + optional bundle  │
-                 │ src/runtime/xsoa-runtime.js → copied into Spotify's xpui/        │
-                 │ src/trimmer/main.rs → compiled to bin/xsoa-trimmer.exe           │
+                 │ swift/Sources/xsoa → Swift CLI: apply, status, runtime, …       │
+                 │ swift/Sources/XSOACore → patch engine, platforms, updater       │
+                 │ src/runtime/xsoa-runtime.js → copied into Spotify's xpui/       │
+                 │ src/trimmer/main.rs → compiled to bin/xsoa-trimmer.exe          │
                  └──────────────────────────────────────────────────────────────────┘
                                               │
               ┌───────────────────────────────┼────────────────────────────────┐
@@ -173,9 +172,9 @@ to see state; counters are passive.
 
 ## Patch and backup model
 
-`src/patches.mjs` describes each patch with an id, risk level, default state,
-target file, and a pure transform. Patches are applied in `xpui/` and always
-write a backup under `.xsoa-backup/` first. The runtime patch only inserts a
+`swift/Sources/XSOACore/Patches.swift` describes each patch with an id, risk
+level, default state, target file, and a pure transform. Patches are applied in
+`xpui/` and always write a backup under `.xsoa-backup/` first. The runtime patch only inserts a
 `<script src="xsoa-runtime.js">` tag and copies the built runtime file; if the
 tag already exists it is a no-op, which keeps `xsoa apply` idempotent.
 
@@ -201,14 +200,15 @@ backup, removes managed flags/preferences, restores shortcuts/autostart, and
 stops/removes the trimmer registration. Generated artifacts (`bin/`,
 `benchmarks/`, `.xsoa-backup/`) are git-ignored.
 
-## Trimmer (`src/trimmer/main.rs` + `src/trimmer.mjs`)
+## Trimmer (`src/trimmer/main.rs`)
 
 The trimmer is a single-file Rust program compiled locally with `rustc`
 (`opt-level=s`, `panic=abort`, stripped) using raw Win32 FFI and no crates. It
 is built as a Windows GUI-subsystem binary (`#![windows_subsystem = "windows"]`)
-so it needs no console window and no script launcher. `src/trimmer.mjs`
-handles building, spawning, status, and HKCU Run registration at
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\xSOA-Trimmer`.
+so it needs no console window and no script launcher. `swift/Sources/XSOACore/Trimmer.swift`
+reads process/state/autostart status; HKCU Run registration at
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\xSOA-Trimmer` is managed by
+the existing per-user entry and reported by `xsoa trimmer`.
 
 Daemon mode polls window/foreground state. It trims when Spotify has no
 foreground window continuously for `delaySec` (default 20 s): by default that

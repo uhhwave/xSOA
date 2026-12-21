@@ -3,8 +3,12 @@ import XSOACore
 
 @main
 struct XSOACommand {
-    static func main() throws {
-        try run(Array(CommandLine.arguments.dropFirst()))
+    static func main() {
+        do {
+            try run(Array(CommandLine.arguments.dropFirst()))
+        } catch {
+            FileHandle.standardError.write(Data("xsoa: \(error.localizedDescription)\n".utf8))
+        }
     }
 
     private static func backupDir() -> URL {
@@ -15,6 +19,29 @@ struct XSOACommand {
     private static func readText(_ url: URL) -> String? {
         try? String(contentsOf: url, encoding: .utf8)
     }
+
+    private static func jsString(_ value: String) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? "\"\(value)\""
+    }
+
+    private static func jsValue(_ value: String) -> String {
+        switch value.lowercased() {
+        case "on", "true", "1", "yes": return "true"
+        case "off", "false", "0", "no": return "false"
+        default:
+            if Double(value) != nil { return value }
+            return jsString(value)
+        }
+    }
+
+    private static func pretty(_ value: Any?) -> String {
+        guard let value else { return "null" }
+        let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? String(describing: value)
+    }
+
+    private static func dict(_ value: Any?) -> [String: Any] { value as? [String: Any] ?? [:] }
 
     private static func run(_ args: [String]) throws {
         let command = args.first ?? "status"
@@ -94,6 +121,62 @@ struct XSOACommand {
             print("  prefs   : \(prefs ? "restored" : "no prefs backup")")
             print("  gpu     : \(gpu ? "restored" : "no gpu backup")")
 
+        case "runtime":
+            let sub = args.dropFirst().first ?? "status"
+            if sub == "set" {
+                let key = args.count > 2 ? args[2] : ""
+                let value = args.count > 3 ? args[3] : ""
+                guard !key.isEmpty, !value.isEmpty else {
+                    throw NSError(domain: "xsoa", code: 15, userInfo: [NSLocalizedDescriptionKey: "Usage: xsoa runtime set <key> <value>"])
+                }
+                let result = try CDP.evaluate(
+                    "window.__xsoa ? window.__xsoa.set(\(jsString(key)), \(jsValue(value))) : null"
+                )
+                print("set \(key) = \(pretty(result))")
+            } else if sub == "raf" {
+                let value = args.count > 2 ? args[2] : "60"
+                let result = try CDP.evaluate(
+                    "window.__xsoa ? window.__xsoa.set('rafCap', \(jsValue(value))) : null"
+                )
+                print("rafCap = \(pretty(result))")
+            } else {
+                let report = dict(try CDP.evaluate("window.__xsoa ? window.__xsoa.report() : null"))
+                print("version : \(report["version"] ?? "not active")")
+                print("active  : \((report["active"] as? [String])?.joined(separator: ", ") ?? "(none)")")
+                print("failed  : \((report["failed"] as? [String])?.joined(separator: ", ") ?? "(none)")")
+                print("cfg     : \(pretty(report["cfg"]))")
+                print("raf     : \(pretty(report["raf"]))")
+                print("stats   : \(pretty(report["stats"]))")
+            }
+
+        case "hud":
+            let on = (args.dropFirst().first ?? "on").lowercased()
+            let value = on == "on" || on == "true" || on == "1"
+            let result = try CDP.evaluate("window.__xsoa ? window.__xsoa.hud(\(value)) : null")
+            print("hud \(value ? "on" : "off"): \(pretty(result))")
+
+        case "mods":
+            let sub = args.dropFirst().first ?? "list"
+            if sub == "block" || sub == "unblock", args.count > 2 {
+                let pattern = jsString(args[2])
+                let method = sub == "block" ? "blockExtension" : "unblockExtension"
+                let result = try CDP.evaluate("window.__xsoa ? window.__xsoa.\(method)(\(pattern)) : null")
+                print("blocked: \(pretty(result))")
+            } else if sub == "filter" && args.count > 2 {
+                let value = args[2].lowercased() == "on" ? "true" : "false"
+                let result = try CDP.evaluate("window.__xsoa ? window.__xsoa.set('extensionFilter', \(value)) : null")
+                print("extensionFilter = \(pretty(result))")
+            } else {
+                let result = try CDP.evaluate("window.__xsoa ? window.__xsoa.blockedExtensions() : null")
+                print("blocked patterns: \(pretty(result))")
+            }
+
+        case "spicy":
+            let on = (args.dropFirst().first ?? "on").lowercased()
+            let value = on == "on" || on == "true" || on == "1"
+            let result = try CDP.evaluate("window.__xsoa ? window.__xsoa.set('spicyTune', \(value)) : null")
+            print("spicyTune = \(pretty(result))")
+
         case "prefs":
             let status = Prefs.status(PlatformDetector.detect())
             print("prefs : \(status.path)")
@@ -162,7 +245,7 @@ struct XSOACommand {
         case "help", "-h", "--help":
             print("xSOA \(XSOA.version) (Swift)")
             print("Commands: version, detect, status, doctor, apply, optimize <ids>, restore,")
-            print("          prefs, gpu, trimmer, update")
+            print("          runtime [set|raf], hud, mods, spicy, prefs, gpu, trimmer, update")
 
         default:
             throw NSError(
