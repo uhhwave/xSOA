@@ -173,6 +173,9 @@ ports all patch transforms with backup/restore state, reads Spicetify's INI,
 applies the same launch flags, and supports Linux system installs (deb/rpm and
 Arch `.pkg.tar.zst` layouts) in addition to Windows.
 
+The CLI finds `.xsoa-backup/` from the executable/install directory (or
+`XSOA_HOME`), so you can run `xsoa` from any working directory.
+
 Use the `xsoa` / `xsoa.cmd` launcher at the repository root, or build directly:
 
 ```sh

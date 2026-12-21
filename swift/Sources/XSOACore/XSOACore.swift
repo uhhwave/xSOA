@@ -1,5 +1,5 @@
 import Foundation
 
 public enum XSOA {
-    public static let version = "0.3.6"
+    public static let version = "0.3.7"
 }

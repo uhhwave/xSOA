@@ -4,6 +4,13 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - 0.3.7 location fix
+
+- CLI now resolves its project/install root from the executable path (or
+  `XSOA_HOME`) instead of the current directory. Running `xsoa apply` from
+  `C:\Users\wave` no longer reports every patch as "pattern not found".
+- `apply` now explains that prefs edits are skipped because Spotify is running.
+
 ## 2026-12-21 - 0.3.6 colored CLI
 
 - CLI status, apply, restore, doctor, runtime and bench output now uses ANSI

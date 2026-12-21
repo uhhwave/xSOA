@@ -47,9 +47,28 @@ struct XSOACommand {
         }
     }
 
+    private static func projectRoot() -> URL {
+        let fm = FileManager.default
+        if let home = ProcessInfo.processInfo.environment["XSOA_HOME"], !home.isEmpty {
+            return URL(fileURLWithPath: home).standardizedFileURL
+        }
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        var dir = exe.deletingLastPathComponent()
+        for _ in 0..<8 {
+            if fm.fileExists(atPath: dir.appendingPathComponent(".git").path)
+                || fm.fileExists(atPath: dir.appendingPathComponent("src/runtime").path) {
+                return dir
+            }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { break }
+            dir = parent
+        }
+        // Installed layout: state lives next to the executable.
+        return exe.deletingLastPathComponent()
+    }
+
     private static func backupDir() -> URL {
-        URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".xsoa-backup")
+        projectRoot().appendingPathComponent(".xsoa-backup")
     }
 
     private static func readText(_ url: URL) -> String? {
@@ -109,7 +128,7 @@ struct XSOACommand {
             let runtime = index.contains("xsoa-runtime.js")
             let prefs = Prefs.status(info)
             let gpu = GPU.status(info)
-            let trimmer = Trimmer.status(backupDir: backupDir())
+            let trimmer = Trimmer.status(root: projectRoot(), backupDir: backupDir())
             print(Paint.head("Spotify \(info.spotifyVersion ?? "?")  (Spicetify \(info.spicetifyVersion ?? "?"))"))
             print("  \(Paint.label("xSOA runtime injected :")) \(runtime ? Paint.ok("yes") : Paint.bad("no"))")
             print("  \(Paint.label("patches               :")) \(Paint.value(ids.isEmpty ? "(none)" : ids.joined(separator: ", ")))")
@@ -131,13 +150,18 @@ struct XSOACommand {
                 requestedIds: nil
             )
             let flags = try Flags.apply(configURL: info.spicetifyConfig, backupDir: backupDir())
-            let hardware = Prefs.setHardwareAcceleration(info, backupDir: backupDir())
+            let spotifyRunning = ProcessRunner.isSpotifyRunning()
+            let hardware = spotifyRunning ? false : Prefs.setHardwareAcceleration(info, backupDir: backupDir())
             let gpu = GPU.setHighPerformance(info, backupDir: backupDir())
             print(Paint.title("xSOA apply"))
             print("  \(Paint.ok("ok   ")) patches: \(Paint.value(patches.applied.map(\.id).joined(separator: ", ")))")
             for failure in patches.failed { print("        \(Paint.warn("skipped")) \(failure)") }
             print("  \(Paint.ok("ok   ")) flags: +\(flags.added.count) added (\(flags.total) total)")
-            print("  \(hardware ? Paint.ok("ok   ") : Paint.warn("skip ")) hardware acceleration")
+            if spotifyRunning {
+                print("  \(Paint.warn("skip ")) hardware acceleration (Spotify running - close it first)")
+            } else {
+                print("  \(hardware ? Paint.ok("ok   ") : Paint.warn("skip ")) hardware acceleration")
+            }
             print("  \(gpu ? Paint.ok("ok   ") : Paint.warn("skip ")) GPU preference")
             print(Paint.label("Undo everything with:  xsoa restore"))
 
@@ -289,7 +313,7 @@ struct XSOACommand {
             print("high performance: \(status.highPerformance)")
 
         case "trimmer":
-            let status = Trimmer.status(backupDir: backupDir())
+            let status = Trimmer.status(root: projectRoot(), backupDir: backupDir())
             print("built     : \(status.built)")
             print("running   : \(status.running ? "yes (pid \(status.pid ?? 0))" : "no")")
             print("autostart : \(status.autostart)")
@@ -299,7 +323,7 @@ struct XSOACommand {
             let info = PlatformDetector.detect()
             let prefs = Prefs.status(info)
             let gpu = GPU.status(info)
-            let trimmer = Trimmer.status(backupDir: backupDir())
+            let trimmer = Trimmer.status(root: projectRoot(), backupDir: backupDir())
             let state = PatchEngine.readState(in: backupDir())
             print(Paint.title("xSOA doctor"))
             print("  \(Paint.label("platform  :")) \(Paint.value(info.kind.rawValue))")

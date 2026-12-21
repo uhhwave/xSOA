@@ -12,9 +12,8 @@ public enum Trimmer {
     private static let runKey = #"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"#
     private static let runName = "xSOA-Trimmer"
 
-    public static func status(backupDir: URL) -> TrimmerStatus {
+    public static func status(root: URL, backupDir: URL) -> TrimmerStatus {
         #if os(Windows)
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let exe = root.appendingPathComponent("bin/xsoa-trimmer.exe")
         let built = FileManager.default.fileExists(atPath: exe.path)
         let tasklist = ProcessRunner.run(
