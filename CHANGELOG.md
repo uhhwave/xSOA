@@ -4,7 +4,62 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
-## 2026-12-21 — runtime 1.4.0
+## 2026-12-21 - runtime 1.5.0 (invasive pass)
+
+### Runtime
+
+- **Observer-driven image pipeline**: element sizes now come from a shared
+  `ResizeObserver` and offscreen detection from an `IntersectionObserver`
+  (`rootMargin: 300px 0px`), so tuning an image never calls
+  `getBoundingClientRect()` / `clientWidth` synchronously. Reused `<img>`
+  elements reuse their cached box, `decoding="async"` is set immediately on
+  `src`, and the idle queue is gone. Downscaling, CDN host matching and
+  `srcset` skipping are unchanged; sweeps still run at DOMContentLoaded, load
+  and when the page becomes visible.
+- **Telemetry upload stub** (`blockTelemetry`, default on): wraps `fetch` and
+  `navigator.sendBeacon` to answer Sentry and Spotify pixel hosts plus the
+  `melody` log endpoints (`/melody/(unauth/)?v1/msg/...`) locally with
+  `202 Accepted`. Playback license URLs, app APIs and mod traffic pass through
+  untouched. Counter: `telemetryBlocked`.
+- **Away-time GC** (`gcHidden`, default on): 15 s after Spotify is hidden or
+  unfocused, a single `window.gc()` runs when Chromium exposes it via
+  `--js-flags=--expose-gc`. Focus/visibility changes cancel or reschedule the
+  timer. Counter: `gcRuns`.
+- Config version is now `4`; v3 configs keep their choices and fill in the two
+  new defaults.
+
+### Bundle patches and flags
+
+- **`disable-sentry`** (default on, low risk): neutralizes Spotify's Sentry
+  init in `xpui-modules.js` (anchored on the DSN + init pattern), so no error
+  hooks, breadcrumbs or upload envelopes are installed.
+- **`popper-cache-scrollable`** is now default on at low risk: caches
+  floating-ui `isScrollable()` per element for 1 s instead of recomputing
+  `getComputedStyle` up the ancestor chain on every probe. `popper-skip-scale`
+  stays experimental/off.
+- New launch flag `--js-flags=--expose-gc` (15 safe flags total).
+
+### Trimmer
+
+- **Unfocused trimming is now the default policy** (20 s delay): Spotify is
+  eligible when it is minimized, hidden in the tray, covered or otherwise not
+  foreground. `--no-unfocused` restores the minimized/tray-only behavior and
+  is remembered; backup options carry `v: 2`, so existing pre-v2 backups
+  migrate to the new default on the next `apply`.
+- Existing daemons are restarted automatically when the options change, and
+  the HKCU Run entry now includes `--unfocused`.
+
+### Live verification (no benchmarks added)
+
+- Runtime `1.5.0` active 15/15, `failed: []`; Spicetify + mods loaded;
+  `window.gc` present; `gcRuns` incremented after minimizing; zero Sentry
+  resources after reload.
+- Image pipeline on a 1683px viewport: 620 images got async decoding, 116 got
+  lazy loading, 6 were downscaled; no runtime image geometry reads.
+- Trimmer (`pid` running with `--unfocused`): background yes, last pass freed
+  1074 MB; Spotify working sets dropped to ~39 MB main / ~114 MB renderer.
+
+## 2026-12-21 - runtime 1.4.0
 
 ### Runtime
 

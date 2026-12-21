@@ -1,16 +1,17 @@
 # Architecture
 
-xSOA is a non-invasive performance layer for the Spotify desktop client on
-Windows. It never patches `Spotify.exe`, Spotify's native DLLs, or Spicetify /
-Marketplace mod files while they are running. Instead it combines:
+xSOA is a reversible performance layer for the Spotify desktop client on
+Windows. It never modifies `Spotify.exe` or Spotify's native DLLs, and it never
+rewrites Spicetify / Marketplace mod files. Instead it combines:
 
 1. a browser-side runtime shim injected into `xpui/index.html`,
 2. reversible configuration edits (Chromium flags, Spotify prefs, GPU prefs,
    shortcuts, autostart) with backups,
 3. a small out-of-process memory trimmer.
 
-Everything is local. There is no daemon apart from the optional trimmer, no
-network service, and no telemetry.
+xSOA itself is local: there is no daemon apart from the optional trimmer, no
+network service, and xSOA does not send telemetry. The runtime does stub
+Spotify's own telemetry uploads locally.
 
 ```
                  ┌──────────────────────────── xSOA repo ───────────────────────────┐
@@ -24,7 +25,7 @@ network service, and no telemetry.
               ┌───────────────────────────────┼────────────────────────────────┐
               ▼                               ▼                                ▼
    Spotify xpui/index.html        Spicetify config / Windows prefs     HKCU Run + trimmer.exe
-   loads xsoa-runtime.js first    flags, GPU pref, shortcuts           trims only when hidden
+   loads xsoa-runtime.js first    flags, GPU pref, shortcuts           trims when hidden/unfocused
 ```
 
 ## Runtime shim (`src/runtime/xsoa-runtime.js`)
@@ -38,10 +39,11 @@ still load.
 
 Each feature is toggleable at runtime (`window.__xsoa.set(name, value)` or
 `xsoa runtime set <key> <value>`) and persisted under `xsoa:config` with a
-config version (`CFG_VERSION = 3` for runtime `1.4.0`). Migration rules are
-narrow: pre-v2 configs get the one-time `extensionFilter` reset to opt-in; v2
-configs keep every user choice and simply fill in the new smart-pacing
-defaults. Unknown or invalid values are clamped rather than trusted.
+config version (`CFG_VERSION = 4` for runtime `1.5.0`). Migration rules are
+narrow: pre-v2 configs get the one-time `extensionFilter` reset to opt-in; v2/v3
+configs keep every user choice and simply fill in newer defaults (`rafCapUnfocused`
+/ `rafCapBattery` for v2, `blockTelemetry` / `gcHidden` for v3). Unknown or
+invalid values are clamped rather than trusted.
 
 ### Feature ordering and interactions
 
@@ -50,33 +52,43 @@ The runtime installs features in this order (each checks its config flag):
 1. **Console filter** wraps `console.log/info/debug` for known module prefixes
    (Spicy Lyrics, Marketplace, Spicetify) and applies a 5 s per-message burst
    limit for everything else.
-2. **Spicy tuning** wraps `localStorage`/settings reads so Spicy sees a merged
+2. **Telemetry upload stub** (`blockTelemetry`, default on) wraps `fetch` and
+   `navigator.sendBeacon`; Sentry hosts, Spotify pixel hosts and
+   `/melody/(unauth/)?v1/msg/...` log calls get a local `202 Accepted` response.
+   Playback license requests, `license_url`, app APIs and mod traffic pass
+   through untouched.
+3. **Away-time GC** (`gcHidden`, default on) runs one `window.gc()` 15 s after
+   the page becomes hidden or unfocused, cancelling if focus returns first.
+   `window.gc` only exists because `--js-flags=--expose-gc` is in the safe
+   launch flags; the feature is a no-op without it.
+4. **Spicy tuning** wraps `localStorage`/settings reads so Spicy sees a merged
    JSON view with its own frame cap on and developer logging off. Stored
    `SL:settings` bytes are never modified.
-3. **rAF cap** is installed early so page and mod `requestAnimationFrame` calls
+5. **rAF cap** is installed early so page and mod `requestAnimationFrame` calls
    go through it. Spicy's limiter is folded into the same effective cap so the
    two do not double-throttle.
-4. **preconnect** hints warm the CDNs used by Spicy Lyrics and Marketplace.
-5. **Extension filter** (off by default, empty block list by default) blocks
+6. **preconnect** hints warm the CDNs used by Spicy Lyrics and Marketplace.
+7. **Extension filter** (off by default, empty block list by default) blocks
    only explicitly listed Marketplace extensions before they execute.
-6. **ResizeObserver coalescing** flushes delivered entries once per native
+8. **ResizeObserver coalescing** flushes delivered entries once per native
    frame instead of once per callback.
-7. **Scroll write no-ops** swallow `scrollLeft`/`scrollTop` writes that would
+9. **Scroll write no-ops** swallow `scrollLeft`/`scrollTop` writes that would
    not change the element's value.
-8. **GPU hint** wraps `HTMLCanvasElement.getContext` to default WebGL contexts
-   to `powerPreference: 'high-performance'`; it does not create its own context
-   (the diagnostic `gpuName()` probe in the public API does, at most once).
-9. **Safe CSS** adds a small stylesheet (disable smooth scrolling and backdrop
-   blur) without touching mod stylesheets.
-10. **Long-task observer** (`longTasks`) records >50 ms tasks and exposes
+10. **GPU hint** wraps `HTMLCanvasElement.getContext` to default WebGL contexts
+    to `powerPreference: 'high-performance'`; it does not create its own context
+    (the diagnostic `gpuName()` probe in the public API does, at most once).
+11. **Safe CSS** adds a small stylesheet (disable smooth scrolling and backdrop
+    blur) without touching mod stylesheets.
+12. **Long-task observer** (`longTasks`) records >50 ms tasks and exposes
     subscribers for the HUD and diagnostics.
-11. **LoAF observer** (`loaf`) records long-animation-frame entries in a
+13. **LoAF observer** (`loaf`) records long-animation-frame entries in a
     bounded ring for `xsoa loaf`, including script and style/layout time.
-12. **Image pipeline** hooks `HTMLImageElement.src` / `setAttribute('src')` and
-    runs a budgeted idle queue: recognizes Spotify CDN hosts, swaps small
-    thumbnails from 640 px to the right-sized CDN variant via preload, and adds
-    `decoding="async"`, `loading="lazy"`, and low `fetchpriority`.
-13. **HUD** mounts a shadow-DOM pill so its updates are invisible to page
+14. **Image pipeline** hooks `HTMLImageElement.src` / `setAttribute('src')` and
+    observes images with `ResizeObserver` + `IntersectionObserver`: recognizes
+    Spotify CDN hosts, swaps small thumbnails from 640 px to the right-sized CDN
+    variant via preload, and adds `decoding="async"`, `loading="lazy"`, and low
+    `fetchpriority` without synchronous geometry reads.
+15. **HUD** mounts a shadow-DOM pill so its updates are invisible to page
     MutationObservers. It uses the native rAF captured at boot for its own
     frame counter, keeping its measurement independent of the capped page rAF.
 
@@ -115,8 +127,18 @@ Spotify cover art URLs encode a size prefix (`ab67616d00004851` = 64 px,
 (<= 320 CSS px, with physical-size thresholds) the runtime preloads the smaller
 variant and swaps `src` on load to avoid a blank frame. Only known Spotify CDN
 hosts are rewritten; elements with `srcset` are skipped; large art is left at
-full resolution. Attr tuning is limited to connected elements with a nonzero
-box.
+full resolution.
+
+Sizes come from a shared `ResizeObserver` (cached on the element so a reused
+`<img>` is tuned immediately when `src` changes) and offscreen status from an
+`IntersectionObserver` with a 300 px root margin. `loading="lazy"` is applied to
+small images only once they are observed far offscreen, so visible art is never
+deferred. `decoding="async"` is set directly in the `src` hook. Nothing in this
+path calls `getBoundingClientRect`, `clientWidth` or `clientHeight` in normal
+Chromium builds, so image tuning cannot force style/layout on Spotify's tree.
+Disconnected images are unobserved on a 30 s cleanup interval (stopped when the
+observed set empties), and a visibilitychange sweep catches parser/`innerHTML`
+images and re-observes reused ones.
 
 ### Diagnostics and control surface
 
@@ -136,9 +158,15 @@ to see state; counters are passive.
 target file, and a pure transform. Patches are applied in `xpui/` and always
 write a backup under `.xsoa-backup/` first. The runtime patch only inserts a
 `<script src="xsoa-runtime.js">` tag and copies the built runtime file; if the
-tag already exists it is a no-op, which keeps `xsoa apply` idempotent. The
-optional "experimental" patches are disabled by default and never needed for
-the runtime.
+tag already exists it is a no-op, which keeps `xsoa apply` idempotent.
+
+Default-on (`low` risk) patches are the runtime shim, deferred Marketplace
+loader, UBI observer off, `disable-sentry` (early-returns from `xpui-modules.js`
+Sentry init so no error hooks or envelopes are created) and
+`popper-cache-scrollable` (1 s per-element cache of floating-ui `isScrollable()`).
+The `medium` UBI patch and `experimental` Popper-scale/no-animation patches are
+opt-in and never needed for the runtime. Patches that no longer match a new
+Spotify bundle are skipped without failing `apply`.
 
 `xsoa restore` removes injected files/tags, restores patched originals from
 backup, removes managed flags/preferences, restores shortcuts/autostart, and
@@ -154,16 +182,18 @@ so it needs no console window and no script launcher. `src/trimmer.mjs`
 handles building, spawning, status, and HKCU Run registration at
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\xSOA-Trimmer`.
 
-Daemon mode polls window/foreground state. It only trims when Spotify has no
-foreground window (minimized or hidden in tray) continuously for `delaySec`
-(default 20 s), and optionally also when unfocused (`--unfocused`, off by
-default). Trimming enumerates Spotify's own process tree, compares each
-process working set against a per-role cap, calls `EmptyWorkingSet`, and
-records per-process before/after MB plus aggregate `passes`, `trims`,
-`freedMB`, `lastFreedMB`, and `lastPassAtMs` in a heartbeat state file
-(`%LOCALAPPDATA%\xSOA\trimmer-state.json`). `xsoa trimmer status` reads that
-file plus the autostart value, and `xsoa trim --budget` performs a one-shot
-budgeted pass.
+Daemon mode polls window/foreground state. It trims when Spotify has no
+foreground window continuously for `delaySec` (default 20 s): by default that
+includes minimized, hidden in tray, covered/occluded and merely unfocused
+(`--unfocused` is on by default). `--no-unfocused` restores the minimized/tray
+only policy and is remembered in the backup options; pre-v2 backups without
+`v: 2` migrate to the new default on the next `apply`. Trimming enumerates
+Spotify's own process tree, compares each process working set against a
+per-role cap, calls `EmptyWorkingSet`, and records per-process before/after MB
+plus aggregate `passes`, `trims`, `freedMB`, `lastFreedMB`, and `lastPassAtMs`
+in a heartbeat state file (`%LOCALAPPDATA%\xSOA\trimmer-state.json`).
+`xsoa trimmer status` reads that file plus the autostart value, and
+`xsoa trim` performs a one-shot forced pass.
 
 Legacy installs that registered `wscript.exe "...xsoa-trimmer-hidden.vbs"` are
 recognized for cleanup: enabling rewrites the Run value to the exe and
@@ -179,6 +209,7 @@ leftover VBS. No code or limits are injected into Spotify processes.
   Chromium flag level.
 - **Reversible by default.** Every state-changing command writes a backup or
   a restorable preference; `xsoa restore` is the single undo path.
-- **Low steady-state cost.** Idle-time budgeting for images, bounded console
-  dedupe maps, reused rAF maps, and a trimmer that sleeps while Spotify is
-  active.
+- **Low steady-state cost.** Observer-driven image tuning (no synchronous
+  layout reads), bounded console dedupe maps, reused rAF maps, a GC that only
+  fires after focus is lost, and a trimmer that sleeps while Spotify is
+  foreground.
