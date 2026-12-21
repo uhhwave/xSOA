@@ -5,6 +5,9 @@ bin/
 node_modules/
 swift/.build/
 swift/dist/
+swift/Info.plist
+swift/xsoa-runtime.js
+.build/
 dist/
 
 # Editor / OS noise
