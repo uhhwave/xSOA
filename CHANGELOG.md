@@ -4,6 +4,12 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - 0.3.1 version fix
+
+The v0.3.0 Swift-only release shipped with the embedded version string still
+set to `0.2.0-swift`. This release corrects it to `0.3.1` so the updater's
+version comparison stays accurate.
+
 ## 2026-12-21 - Swift-only CLI
 
 - Removed the Node.js CLI implementation (`src/*.mjs`) and package.json. The
