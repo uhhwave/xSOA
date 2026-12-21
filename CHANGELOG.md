@@ -4,6 +4,57 @@ All notable changes to xSOA. The xSOA runtime carries its own semantic version
 (visible via `xsoa runtime` and `window.__xsoa.version`); the npm package stays
 at `0.1.0` while the CLI surface is still settling.
 
+## 2026-12-21 - runtime 1.6.0 (Spotify internals pass)
+
+### Runtime
+
+- **Away-state CSS animation pause** (`awayAnimations`, default on): toggles
+  `html.xsoa-away` while Spotify is hidden or unfocused so looping CSS
+  keyframes pause via `animation-play-state` and resume from the same position.
+  Focus, blur, visibility and pageshow events update the state;
+  `__xsoa.set('awayAnimations', ...)` applies immediately, and
+  `rafInfo().cssAnimationsPaused` reports it. Config version is now `5`; v4
+  configs keep their choices and pick up the new default.
+
+### Bundle patches
+
+- **`lottie-pause-offscreen`** (default on, low risk): passes `autoplay: false`
+  to lottie-web and drives playback from an `IntersectionObserver` plus
+  focus/visibility listeners in `lottie-animation.js`. Offscreen, hidden or
+  unfocused SVG Lottie animations pause and resume when visible; completed
+  one-shot animations are not replayed, explicit `autoplay: false` callers
+  stay paused, and cleanup disconnects the observer and destroys the animator.
+- **`disable-ubi-impression-polling`** (default on, low risk): turns the UBI
+  impression tracker's 1 s visibility-scan interval into a no-op. Impressions
+  are already stubbed upstream, so the timer only kept scanning and sending
+  timekeeper measurements forever.
+- **`focus-events-not-polling`** (default on, low risk): replaces the
+  `document.hasFocus()` 500 ms polling class with `focus` / `blur` /
+  `visibilitychange` listeners while preserving its public listener API and
+  reset behavior.
+- **`strip-telemetry-preconnects`** (default on, low risk): removes the
+  `pixel.spotify.com` and `pixel-static.spotify.com` preconnect hints from
+  `xpui/index.html`.
+- **`disable-ubi-observer`** is now consistently default-on and its transform
+  replaces the entire `startObserver()` method (anchored on `stopObserver()`)
+  instead of truncating the method at the wrong brace.
+
+### Flags
+
+- Two Chromium flags added (`--disable-domain-reliability`, `--no-pings`),
+  bringing the safe set to 17 flags.
+
+### Verification (passive live checks + module harness)
+
+- Runtime `1.6.0` active 16/16, `failed: []`; `awayAnimations` class active
+  while launched minimized, toggling via `__xsoa.set` removes and restores it;
+  `cssAnimationsPaused: true`, smart pacing at 30 fps unfocused.
+- No pixel preconnect hints, no Sentry resources; patched
+  `lottie-animation.js` served; Spicetify 2.46.7 and mods loaded with the
+  extension filter off.
+- Lottie module harness verified autoplay off, play/pause on intersection and
+  focus changes, no replay after completion, and observer/listener cleanup.
+
 ## 2026-12-21 - runtime 1.5.0 (invasive pass)
 
 ### Runtime

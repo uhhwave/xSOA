@@ -39,11 +39,12 @@ still load.
 
 Each feature is toggleable at runtime (`window.__xsoa.set(name, value)` or
 `xsoa runtime set <key> <value>`) and persisted under `xsoa:config` with a
-config version (`CFG_VERSION = 4` for runtime `1.5.0`). Migration rules are
-narrow: pre-v2 configs get the one-time `extensionFilter` reset to opt-in; v2/v3
+config version (`CFG_VERSION = 5` for runtime `1.6.0`). Migration rules are
+narrow: pre-v2 configs get the one-time `extensionFilter` reset to opt-in; v2-v4
 configs keep every user choice and simply fill in newer defaults (`rafCapUnfocused`
-/ `rafCapBattery` for v2, `blockTelemetry` / `gcHidden` for v3). Unknown or
-invalid values are clamped rather than trusted.
+/ `rafCapBattery` for v2, `blockTelemetry` / `gcHidden` for v3,
+`awayAnimations` for v4). Unknown or invalid values are clamped rather than
+trusted.
 
 ### Feature ordering and interactions
 
@@ -79,16 +80,21 @@ The runtime installs features in this order (each checks its config flag):
     (the diagnostic `gpuName()` probe in the public API does, at most once).
 11. **Safe CSS** adds a small stylesheet (disable smooth scrolling and backdrop
     blur) without touching mod stylesheets.
-12. **Long-task observer** (`longTasks`) records >50 ms tasks and exposes
+12. **Away-state CSS animation pause** (`awayAnimations`, default on) toggles
+    the `xsoa-away` class on `<html>` when Spotify is hidden or unfocused; its
+    stylesheet pauses `animation-play-state` on the tree and resumes on return.
+    Focus, blur, visibilitychange and pageshow drive updates, and
+    `window.__xsoa.set('awayAnimations', ...)` re-evaluates immediately.
+13. **Long-task observer** (`longTasks`) records >50 ms tasks and exposes
     subscribers for the HUD and diagnostics.
-13. **LoAF observer** (`loaf`) records long-animation-frame entries in a
+14. **LoAF observer** (`loaf`) records long-animation-frame entries in a
     bounded ring for `xsoa loaf`, including script and style/layout time.
-14. **Image pipeline** hooks `HTMLImageElement.src` / `setAttribute('src')` and
+15. **Image pipeline** hooks `HTMLImageElement.src` / `setAttribute('src')` and
     observes images with `ResizeObserver` + `IntersectionObserver`: recognizes
     Spotify CDN hosts, swaps small thumbnails from 640 px to the right-sized CDN
     variant via preload, and adds `decoding="async"`, `loading="lazy"`, and low
     `fetchpriority` without synchronous geometry reads.
-15. **HUD** mounts a shadow-DOM pill so its updates are invisible to page
+16. **HUD** mounts a shadow-DOM pill so its updates are invisible to page
     MutationObservers. It uses the native rAF captured at boot for its own
     frame counter, keeping its measurement independent of the capped page rAF.
 
@@ -160,13 +166,16 @@ write a backup under `.xsoa-backup/` first. The runtime patch only inserts a
 `<script src="xsoa-runtime.js">` tag and copies the built runtime file; if the
 tag already exists it is a no-op, which keeps `xsoa apply` idempotent.
 
-Default-on (`low` risk) patches are the runtime shim, deferred Marketplace
-loader, UBI observer off, `disable-sentry` (early-returns from `xpui-modules.js`
-Sentry init so no error hooks or envelopes are created) and
+Default-on patches are the runtime shim, deferred Marketplace loader, UBI
+highlight observer off (medium risk, stops React fiber rescans on DOM changes),
+UBI impression polling off, event-driven focus tracking, Lottie offscreen
+pause, telemetry preconnect stripping, `disable-sentry` (early-returns from
+`xpui-modules.js` Sentry init so no error hooks or envelopes are created) and
 `popper-cache-scrollable` (1 s per-element cache of floating-ui `isScrollable()`).
-The `medium` UBI patch and `experimental` Popper-scale/no-animation patches are
-opt-in and never needed for the runtime. Patches that no longer match a new
-Spotify bundle are skipped without failing `apply`.
+The `experimental` Popper-scale/no-animation patches are opt-in. `xsoa apply`
+runs every non-experimental patch; `xsoa optimize` without `--all` runs the
+default-on subset. Patches that no longer match a new Spotify bundle are skipped
+without failing `apply`.
 
 `xsoa restore` removes injected files/tags, restores patched originals from
 backup, removes managed flags/preferences, restores shortcuts/autostart, and
@@ -210,6 +219,11 @@ leftover VBS. No code or limits are injected into Spotify processes.
 - **Reversible by default.** Every state-changing command writes a backup or
   a restorable preference; `xsoa restore` is the single undo path.
 - **Low steady-state cost.** Observer-driven image tuning (no synchronous
-  layout reads), bounded console dedupe maps, reused rAF maps, a GC that only
-  fires after focus is lost, and a trimmer that sleeps while Spotify is
-  foreground.
+  layout reads), bounded console dedupe maps, reused rAF maps, event-driven
+  focus tracking instead of polling, offscreen/unfocused animation pausing for
+  Lottie and CSS keyframes, a GC that only fires after focus is lost, and a
+  trimmer that sleeps while Spotify is foreground.
+
+Spotify prefs edits are limited to enabling hardware acceleration
+(`ui.hardware_acceleration=true`); it lives in the backed-up prefs file and is
+restored by `xsoa restore`.

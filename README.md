@@ -20,6 +20,9 @@ it is built to sit alongside Spicetify.
   - smart pacing: while Spotify is unfocused or on battery, the cap drops
     further (`rafCapUnfocused` / `rafCapBattery`, default 30 fps, `0` = off);
     it only ever lowers `rafCap`, never raises it
+  - away-state CSS animation pause (`awayAnimations`, default on): pauses
+    looping CSS keyframes while Spotify is hidden or unfocused and resumes
+    them when it returns
   - Spicy Lyrics tuning (built-in frame cap, developer logging off, read-time
     settings merge without touching stored settings)
   - console noise filtering by module prefix, plus per-message burst dedupe
@@ -38,14 +41,20 @@ it is built to sit alongside Spicetify.
     performance HUD (fps, frame p95, jank, long tasks, JS heap, smart-pacing
     indicator)
   - optional Marketplace extension blocking filter (off by default)
-- **Launch flags** — 15 Chromium flags (Crashpad reporting off, GPU
-  rasterization/zero-copy, logging cleanup, `--expose-gc`, and similar).
+- **Launch flags** - 17 Chromium flags (Crashpad reporting off, GPU
+  rasterization/zero-copy, logging cleanup, Chromium domain-reliability
+  beacons and ping auditing off, `--expose-gc`, and similar).
   Background/occluded renderer throttling and auto-updates are deliberately
   left alone.
-- **Bundle patches** — reversible edits to Spotify's `xpui` web files: default
-  on are the runtime shim, deferred Marketplace loader, UBI observer off,
-  Sentry init disabled, and a 1 s floating-ui scrollable cache; riskier
-  Popper-scale and no-animation patches stay experimental/off.
+- **Spotify prefs** - hardware acceleration enabled, backed up before editing
+  and restored by `xsoa restore`.
+- **Bundle patches** - reversible edits to Spotify's `xpui` web files. Default
+  on are the runtime shim, deferred Marketplace loader, UBI highlight observer
+  off, UBI impression polling off, event-driven focus tracking instead of the
+  500 ms `hasFocus()` poll, Lottie animations paused offscreen/hidden/unfocused,
+  Sentry init disabled, a 1 s floating-ui scrollable cache, and telemetry
+  preconnect hints stripped from `index.html`. Riskier Popper-scale and
+  no-animation patches stay experimental/off.
 - **Memory trimmer** — a small Rust helper (`bin/xsoa-trimmer.exe`, built from
   `src/trimmer/main.rs` with `rustc`, no crates) that calls `EmptyWorkingSet`
   on Spotify processes after the app has been minimized, hidden, or unfocused
@@ -108,8 +117,9 @@ the CLI or live via `window.__xsoa.set(name, value)`:
 - `node src/cli.mjs runtime set rafCapUnfocused 0` disables the unfocused cap.
 - `node src/cli.mjs runtime set rafCapBattery 0` disables the battery cap.
 - `node src/cli.mjs runtime set preconnect off` or `set imgDownscale off`
-  toggles a single feature; `set blockTelemetry off` or `set gcHidden off`
-  disables the upload stub or away-time GC.
+  toggles a single feature; `set blockTelemetry off`, `set gcHidden off`, or
+  `set awayAnimations off` disables the upload stub, away-time GC, or away
+  CSS animation pause.
 - `node src/cli.mjs trimmer on --no-unfocused` keeps trimming limited to
   minimized/tray states; plain `trimmer on` includes unfocused/occluded.
 - `node src/cli.mjs mods filter on` enables the optional extension filter.
